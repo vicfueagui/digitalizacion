@@ -3,7 +3,7 @@ import json
 import tkinter as tk
 from tkinter import ttk,messagebox,filedialog,simpledialog
 from pathlib import Path
-from .workspace import portable_name
+from .import_policy import visible_name
 from .coding_v3 import NumericInput,preview_image
 
 class CodingUIV3:
@@ -221,7 +221,7 @@ class CodingUIV3:
             path=self.parent.store.workspace.reports/('reescaneos_'+str(self.work)+'.csv');path.parent.mkdir(exist_ok=True);self.parent.store.csv_write(path,self.service.corrections(self.work));messagebox.showinfo('Lista de reescaneo',str(path),parent=win)
         def replace():
             cid=table.selected();correction=next(c for c in self.service.corrections(self.work) if c['id']==cid)
-            mapping={str(r['id'])+' | '+portable_name(r['ruta'])+' | '+str(r['paginas'])+' páginas':r['id'] for r in self.service.files(self.work) if r['id']!=correction['archivo_id']}
+            mapping={str(r['id'])+' | '+visible_name(r)+' | '+str(r['paginas'])+' páginas':r['id'] for r in self.service.files(self.work) if r['id']!=correction['archivo_id']}
             if not mapping:raise ValueError('Primero importa el TIFF reescaneado. Después selecciona aquí el reemplazo.')
             def submit(v):
                 if not self.pending():return

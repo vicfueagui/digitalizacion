@@ -15,6 +15,8 @@ from pathlib import Path
 from .coding import digest, page_info, pillow
 from .core import now, js
 from .integrations import Integrations
+from .import_policy import visible_name
+from .content_store import ContentStore
 
 MAX_PAGES = 2000
 MAX_SOURCES = 500
@@ -104,7 +106,7 @@ class PageOperations:
             if len(infos)!=row['paginas']: raise ValueError('Metadatos TIFF inconsistentes.')
             rows.append(row)
             sources.append(dict(id=ident,version=row['version_id'],hash=row['hash_actual'],pages=row['paginas'],
-                                name=Path(row['ruta']).name,code=row['codigo'],integration=row['integracion_id']))
+                                name=visible_name(row),code=row['codigo'],integration=row['integracion_id']))
         if len({r['integracion_id'] for r in rows})!=1: raise ValueError('No se mezclan integraciones distintas.')
         current=Integrations(self.s).current(work)
         if rows[0]['integracion_id']!=current['id']: raise ValueError('Estas páginas pertenecen a una integración histórica; trabaja en la integración actual.')
@@ -176,16 +178,22 @@ class PageOperations:
         checkpoint=checkpoint or (lambda stage:None)
         checkpoint('prepared')
         sources={r['id']:self.c.file(r['id']) for r in plan['sources']}
+        blobs=ContentStore(self.s)
+        occupied={visible_name(r).casefold() for r in self.c.files(work)}
         # Ninguna alta/retirada ocurre hasta verificar TODOS los resultados.
         for pos,out in enumerate(plan['outputs'],1):
-            original=folder/('derivado-%04d.tif'%pos)
-            working=folder/((plan['code'] or 'DERIVADO')+'_'+key[:8]+'_%04d.tif'%pos)
+            original=folder/('derivado-%04d.tmp'%pos)
+            name=(plan['code'] or 'DERIVADO')+' Resultado '+str(pos)+'.tif'
+            number=2;base_name=name
+            while name.casefold() in occupied:
+                name=Path(base_name).stem+' ('+str(number)+').tif';number+=1
+            occupied.add(name.casefold())
             ordered=[(self.c.path(sources[i]['ruta']),p-1) for i,p in out['pages']]
             write_pages(original,ordered)
-            self.c.copy_new(original,working)
             sha=digest(original)
-            if digest(working)!=sha: raise ValueError('Copia derivada no verificada.')
-            details['files'].append(dict(original=self.c.relative(original),working=self.c.relative(working),sha=sha))
+            content=blobs.prepare(original,sha,expected_pages=len(out['pages']))
+            details['files'].append(dict(original=content['ruta'],working=content['ruta'],sha=sha,
+                                         name=name,content=content,temp=self.c.relative(original)))
             with self.s.db: self.s.db.execute('UPDATE operaciones_tiff SET detalle=? WHERE id=?',(js(details),op))
             checkpoint('file-'+str(pos))
         for source in plan['sources']:
@@ -200,12 +208,13 @@ class PageOperations:
         # El commit incluye el diario: nunca habrá fuentes retiradas sin salidas activas.
         with self.s.db:
             for out,files in zip(plan['outputs'],details['files']):
+                blobs.register(files['content'])
                 ident=self.s.db.execute('''INSERT INTO archivos_tiff(trabajo_id,ruta,original,hash_original,hash_actual,paginas,
-                    codigo,fecha_origen,creacion_origen,importado,integracion_id,integracion_ingreso_id,nombre_origen)
-                    VALUES(?,?,?,?,?,?,?,0,0,?,?,?,?)''',
+                    codigo,fecha_origen,creacion_origen,importado,integracion_id,integracion_ingreso_id,nombre_origen,nombre_actual)
+                    VALUES(?,?,?,?,?,?,?,0,0,?,?,?,?,?)''',
                     (work,files['working'],files['original'],files['sha'],files['sha'],len(out['pages']),plan['code'],now(),
-                     plan['integration'],plan['integration'],Path(files['working']).name)).lastrowid
-                document=create_document(self.s,work,Path(files['working']).name)
+                     plan['integration'],plan['integration'],files['name'],files['name'])).lastrowid
+                document=create_document(self.s,work,files['name'])
                 version=register_version(self.s,document,files['original'],files['sha'],self.c.path(files['original']).stat().st_size,
                                          len(out['pages']),'Derivación de páginas verificada',source=ident)
                 self.s.db.execute('UPDATE archivos_tiff SET documento_id=?,version_id=? WHERE id=?',(document,version,ident))
@@ -225,6 +234,8 @@ class PageOperations:
             self.c.finish(op,'Completada')
             checkpoint('before-commit')
         checkpoint('committed')
+        for files in details['files']:
+            self.c.path(files['temp']).unlink()
         return dict(message='Páginas verificadas. {} TIFF nuevos; {} fuentes retiradas de forma trazable.'.format(len(details['results']),len(plan['retire'])),
                     ids=details['results'],operation=op)
 

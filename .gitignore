@@ -87,3 +87,20 @@ service-account*.json
 .web/
 acceso-demo.txt
 python_web_ruta.txt
+
+# Fuentes Access y material recibido OCR: privados, no publicar.
+/archivosacces/
+*.[aA][cC][cC][dD][bB]
+*.[mM][dD][bB]
+*.[lL][aA][cC][cC][dD][bB]
+*.[lL][dD][bB]
+/Digitalizacion_Etapa2_OCR_Paquete_Codex_20261109/
+
+# Fuentes y evidencias Access y prompts: revisión pública separada.
+/docs/ACCESS_INVENTARIO_REAL.md
+/docs/ACCESS_MAPEO_DE_CAMPOS.md
+/docs/ACCESS_REGLAS_RECUPERADAS.md
+/docs/Prompt_*.md
+/docs/PROMPT_*.md
+*.dll
+*.traineddata

@@ -1,1 +1,7 @@
-{% extends 'base.html' %}{% block title %}Tablero{% endblock %}{% block content %}<div class="page-heading"><div><div class="eyebrow">COORDINACIÓN</div><h1>Tablero de trabajo</h1><p>La etapa proviene del trabajo registrado. Abre una tarjeta para continuar.</p></div></div>{% include 'filters.html' %}<div id="resultados" aria-live="polite">{% include 'board_rows.html' %}</div>{% endblock %}
+{% extends 'base.html' %}{% block title %}Tablero{% endblock %}{% block content %}
+<div class="page-heading"><div><div class="eyebrow">COORDINACIÓN</div><h1>Tablero de trabajo</h1><p>La etapa se calcula con los hechos registrados. Arrastra «Mover» a una columna o pulsa ese botón con el teclado. El sistema comprueba los requisitos antes de actuar.</p></div></div>
+{% include 'filters.html' %}<div id="board-feedback" class="notice" role="status" hidden></div><div id="resultados" aria-live="polite">{% include 'board_rows.html' %}</div>
+<form id="board-csrf" hidden>{% csrf_token %}</form><dialog id="board-dialog" aria-labelledby="board-title"><h2 id="board-title">Solicitar acción</h2><p id="board-message"></p>
+<div id="board-target-field"><label for="board-target">Columna de destino</label><select id="board-target" class="form-select">{% for column in columns %}<option value="{{ column.index }}">{{ column.title }}</option>{% endfor %}</select></div>
+<div class="toolbar mt-3"><button type="button" id="board-send" class="btn btn-primary">Comprobar requisitos</button><a id="board-continue" class="btn btn-primary" hidden>Continuar con la acción</a><button type="button" id="board-cancel" class="btn btn-outline-secondary">Cancelar</button></div></dialog>
+<script src="/static/board.js" defer></script>{% endblock %}

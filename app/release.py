@@ -14,6 +14,8 @@ def allowed(name):
     path = PurePosixPath(name)
     if '\\' in name or path.is_absolute() or '..' in path.parts or ':' in name:
         return False
+    if name in ['app/ocr/__init__.py','app/ocr/contracts.py','app/ocr/examples.py','app/ocr/governance.py','app/ocr/jobs.py','app/ocr/knowledge.py','app/ocr/memory.py','app/ocr/normalization.py','app/ocr/page_process.py','app/ocr/rule.schema.json','app/ocr/rules.py','app/ocr/runtime.py','app/ocr/windows_limits.py','app/ocr/schema.py','webapp/static/ocr.js','webapp/static/ocr.css']:
+        return True
     if name in ROOT_FILES:
         return True
     # Distribución web explícita: ningún workspace ni configuración de acceso.
@@ -21,10 +23,14 @@ def allowed(name):
         return True
     if len(path.parts) == 3 and path.parts[:2] == ('webapp','migrations') and path.suffix == '.py':
         return True
+    if name in {'webapp/templatetags/__init__.py', 'webapp/templatetags/navigation_tags.py',
+                'webapp/static/navigation.js'}:
+        return True
     if len(path.parts) == 3 and path.parts[:2] == ('webapp', 'templates') and path.suffix == '.html':
         return True
     if name in {'webapp/static/app.css', 'webapp/static/app.js', 'webapp/static/charts.js',
-                'webapp/static/ux.css', 'webapp/static/ux.js', 'webapp/static/desk.js'}:
+                'webapp/static/ux.css', 'webapp/static/ux.js', 'webapp/static/desk.js',
+                'webapp/static/delivery-export.js', 'webapp/static/board.js', 'webapp/static/reconciliation.js', 'webapp/static/storage.js'}:
         return True
     if len(path.parts) == 4 and path.parts[:3] == ('webapp', 'static', 'vendor') and path.name in {
             'bootstrap.min.css', 'htmx.min.js', 'chart.umd.min.js', 'manifest.json',

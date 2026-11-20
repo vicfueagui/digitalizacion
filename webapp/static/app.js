@@ -1,6 +1,6 @@
 'use strict';
 document.addEventListener('DOMContentLoaded', () => {
-  if (window.htmx) { htmx.config.allowEval = false; htmx.config.allowScriptTags = false; htmx.config.historyCacheSize = 0; htmx.config.selfRequestsOnly = true; }
+  if (window.htmx) { htmx.config.allowEval = false; htmx.config.allowScriptTags = false; htmx.config.historyCacheSize = 0; htmx.config.historyRestoreAsHxRequest = false; htmx.config.refreshOnHistoryMiss = true; htmx.config.selfRequestsOnly = true; }
   document.body.addEventListener('htmx:beforeRequest', () => { const s = document.querySelector('#search-status'); if (s) s.textContent = 'Buscando…'; });
   document.body.addEventListener('htmx:afterRequest', e => { const s = document.querySelector('#search-status'); if (s) s.textContent = e.detail.successful ? 'Resultados actualizados.' : 'No se pudo actualizar. Usa Buscar para volver a intentar.'; });
   document.querySelectorAll('.action-form').forEach(form => form.addEventListener('submit', () => {
@@ -38,7 +38,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const ids = Array.from(desk.querySelectorAll('.file-select:checked')).filter(c => c.closest('.file-row').dataset.active === (type === 'retirar' ? '1' : '0')).map(c => c.value);
     if (!ids.length) { desk.querySelector('#image-caption').textContent = `Selecciona TIFF ${type === 'retirar' ? 'activos' : 'retirados'} para continuar.`; return; }
     const query = new URLSearchParams({tipo: type}); ids.forEach(id => query.append('seleccion', id));
-    location.href = `/expedientes/${work}/accion/batch/?${query}`;
+    location.href = window.workNavigation(`/expedientes/${work}/accion/batch/?${query}`);
   }
   buttons.forEach(b => b.addEventListener('click', () => show(b)));
   desk.querySelector('[data-page-prev]').addEventListener('click', () => show(selected, page - 1));

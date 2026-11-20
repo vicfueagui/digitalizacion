@@ -72,6 +72,19 @@ def execute(request,work):
                     if row['trabajo_id']!=work: raise ValueError('Archivo ajeno al expediente.')
                     if expected.get(str(ident)) != [row['version_id'],row['hash_actual'],row['codigo'],row['activo']]:
                         raise ValueError('El documento cambió. Revisa el estado actualizado antes de confirmar.')
+            from .engine import get_engine
+            worker=getattr(get_engine(),'ocr',None)
+            if action=='code' and worker is not None:
+                from app.ocr.memory import atomic_store
+                from .ocr_actions import remember
+                with atomic_store(store):
+                    result=domain.act(store,profile,action,work,values)
+                    row=domain.CodingService(store).file(int(values['archivo']))
+                    result['ocr']=remember(store,worker,ticket,work,row,request.user.get_username(),values.get('remember') is True)
+                    if values.get('remember') is True:
+                        result['message']+=(' Código guardado; no se pudo encolar el aprendizaje. Puedes analizar y confirmar después.' if result['ocr']['learning']=='not_queued' else ' Lectura solicitada para recordar el encabezado documental, si contiene evidencia suficiente.')
+                worker.wake.set()
+                return result
             return domain.act(store,profile,action,work,values)
         result = call(request,run,ticket)
         return JsonResponse(dict(result=result,state=payload(request,work)))
@@ -86,8 +99,10 @@ def preview(request,work,ident,page):
     try:
         thumb = request.GET.get('miniatura')=='1'
         revision = request.GET.get('revision')
-        data = call(request,lambda s: desk.preview(s,work,ident,0 if thumb else page-1,
-                    original=request.GET.get('original')=='1',thumbnail=thumb,revision=revision,full=request.GET.get('full')=='1'))
+        descriptor = call(request,lambda s: desk.preview_descriptor(s,work,ident,page-1,
+                    original=request.GET.get('original')=='1',thumbnail=thumb,revision=revision,full=request.GET.get('full')=='1',
+                    width=request.GET.get('ancho',160),dpr=request.GET.get('dpr',1),expected_version=request.GET.get('v')))
+        data = desk.render_preview(descriptor)
     except (ValueError,OSError,EOFError,IndexError): raise Http404('Página no disponible')
     return HttpResponse(data,content_type='image/png')
 
@@ -119,16 +134,7 @@ def edit_preview(request,work,ident,page):
         values=json.loads(request.body)
         if not isinstance(values,dict):raise ValueError('Datos de vista previa inválidos.')
         ops=desk.edits(values)
-        def render_pending(store):
-            import base64,io
-            from app.coding import render_page
-            coder=domain.CodingService(store);row=coder.file(ident)
-            if row['trabajo_id']!=work or row['hash_actual']!=values.get('version'): raise ValueError('Documento ajeno o desactualizado.')
-            with render_page(coder.path(row['ruta']),page-1,ops) as frame:
-                width,height=frame.size
-                if not values.get('full'):frame.thumbnail((1800,1800))
-                out=io.BytesIO()
-                with frame.convert('RGB') as rgb:rgb.save(out,format='PNG')
-                return dict(width=width,height=height,image=base64.b64encode(out.getvalue()).decode('ascii'))
-        return JsonResponse(call(request,render_pending))
+        descriptor=call(request,lambda s:desk.preview_descriptor(s,work,ident,page-1,
+                        ops=ops,full=bool(values.get('full')),expected_version=values.get('version','')))
+        return JsonResponse(desk.render_preview(descriptor,details=True))
     except (ValueError,TypeError,OSError,IndexError) as error:return JsonResponse({'error':str(error)},status=400)

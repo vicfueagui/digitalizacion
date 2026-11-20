@@ -3,8 +3,8 @@ import sqlite3
 from .workspace import CODE_ROOT
 from .migration_sql import CODING_1, CODING_2
 
-CORE_VERSION = 8
-CODING_VERSION = 4
+CORE_VERSION = 9
+CODING_VERSION = 5
 
 
 def statements(db, script):
@@ -43,7 +43,7 @@ def migrate(store):
     if core or coding:
         store.backup()  # Snapshot SQLite consistente antes de cualquier DDL.
     # Reconstrucción documentada por SQLite para retirar la unicidad del hash.
-    rebuild = core < 4
+    rebuild = core < 4 or coding < 5
     if rebuild:db.execute('PRAGMA foreign_keys=OFF')
     db.execute('BEGIN IMMEDIATE')
     try:
@@ -105,6 +105,12 @@ CREATE TABLE IF NOT EXISTS inventario_pendiente(trabajo_id INTEGER PRIMARY KEY R
             migrate_integrations(store)
         if coding < 4:
             statements(db, (CODE_ROOT / 'app' / 'pages_schema.sql').read_text(encoding='utf-8'))
+        if coding < 5:
+            from .content_migration import migrate as migrate_content
+            migrate_content(store)
+            statements(db, (CODE_ROOT / 'app' / 'content_schema.sql').read_text(encoding='utf-8'))
+        if core < 9:
+            statements(db, (CODE_ROOT / 'app' / 'workflow_schema.sql').read_text(encoding='utf-8'))
         db.execute("INSERT OR REPLACE INTO meta VALUES('schema_version',?)", (str(CORE_VERSION),))
         db.execute("INSERT OR REPLACE INTO meta VALUES('coding_schema_version',?)", (str(CODING_VERSION),))
         if db.execute('PRAGMA foreign_key_check').fetchone():

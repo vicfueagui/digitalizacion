@@ -1,1 +1,43 @@
-{% extends 'base.html' %}{% block title %}{{ title }}{% endblock %}{% block content %}<div class="page-heading"><div><div class="eyebrow">REGISTRAR ACCIÓN</div><h1>{{ title }}</h1>{% if work %}<p>{{ work.nombre }} · {{ work.curp }} · Legajo {{ work.legajo }} · {{ context.context.etiqueta }}</p>{% endif %}</div></div><div class="form-layout"><section class="panel"><form method="post" enctype="multipart/form-data" class="action-form">{% csrf_token %}<input type="hidden" name="ticket" value="{{ ticket }}">{% if form.non_field_errors %}<div class="notice notice-error" role="alert">{{ form.non_field_errors }}</div>{% endif %}{% for field in form %}<div class="mb-4"><label class="form-label" for="{{ field.id_for_label }}">{{ field.label }}{% if field.field.required %} <span aria-label="obligatorio">*</span>{% endif %}</label>{{ field }}{% if field.help_text %}<div class="form-text">{{ field.help_text }}</div>{% endif %}{% for error in field.errors %}<div class="text-danger mt-1" role="alert">{{ error }}</div>{% endfor %}</div>{% endfor %}<div class="d-flex gap-2"><button class="btn btn-primary" type="submit">Confirmar y registrar</button><a class="btn btn-outline-secondary" href="{% if work %}/expedientes/{{ work.id }}/{% else %}/folios/{% endif %}">Cancelar</a></div><p class="form-progress" role="status" hidden>Procesando. Espera el resultado antes de repetir la acción.</p></form></section><aside class="panel form-guide"><h2>Antes de confirmar</h2>{% if action == 'deliver' %}<p>Se verifica y genera una nueva entrega del expediente completo: carga inicial y todas las integraciones vigentes.</p><p>Las entregas anteriores se conservan. Después debes revisar y aprobar esta nueva versión.</p>{% elif action == 'count' or action == 'confirm_count' %}<p>Cuenta únicamente las hojas que llegaron en la integración actual. Las anteriores ya forman parte del acumulado.</p><p>Una hoja física, un archivo TIFF y una página digital son unidades diferentes.</p>{% elif action == 'integration' %}<p>La integración comienza después de aprobar la entrega anterior. Registra el nuevo acuse, su recepción real y el responsable.</p>{% elif action == 'approve' %}<p>La aprobación corresponde a una versión exacta. Verifica identidad, documentos, conteos y observaciones.</p><p>La devolución física del préstamo se registra por separado.</p>{% else %}<p>Revisa la identidad y el ámbito seleccionado. El sistema conservará el operador y el motivo.</p><p>Si falta algún requisito, se mostrará el mensaje para corregirlo.</p>{% endif %}<a href="/ayuda/">Consultar ayuda →</a></aside></div>{% endblock %}
+{% extends 'base.html' %}{% load navigation_tags %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}
+<div class="page-heading"><div><div class="eyebrow">REGISTRAR ACCIÓN</div><h1>{{ title }}</h1>
+{% if work %}<p>{{ work.nombre }} · <span class="identity-curp">{{ work.curp }}</span> · Legajo {{ work.legajo }} · {{ context.context.etiqueta }}</p>{% endif %}</div></div>
+{% if guidance.blockers %}
+<section class="notice notice-error action-blockers" aria-labelledby="requirements-title"><h2 id="requirements-title">Antes de {{ title|lower }}</h2>
+<p>Completa estos requisitos y abre de nuevo este formulario. No se ha registrado esta acción.</p>
+<ul>{% for item in guidance.blockers %}<li>{{ item.title }} {% if item.url %}<a href="{% nav_url item.url %}">{{ item.label }} →</a>{% else %}<span>Solicita apoyo al perfil autorizado.</span>{% endif %}</li>{% endfor %}</ul></section>
+{% endif %}
+<div class="form-layout"><section class="panel">
+<form method="post" enctype="multipart/form-data" class="action-form">
+{% csrf_token %}<input type="hidden" name="ticket" value="{{ ticket }}">
+<p class="caption">Los campos con * son obligatorios. Revisa el motivo sugerido antes de confirmar.</p>
+{% if form.errors %}<div class="notice notice-error" role="alert" tabindex="-1" id="form-errors"><h2>Revisa los datos antes de continuar</h2>{{ form.non_field_errors }}
+<ul>{% for field in form %}{% if field.errors %}<li><a href="#field-{{ field.name }}">{{ field.label }}: {{ field.errors|join:' ' }}</a></li>{% endif %}{% endfor %}</ul></div>{% endif %}
+{% for field in form %}
+<div class="mb-4 action-field" id="field-{{ field.name }}">
+{% if field.field.widget.input_type == 'checkbox' %}
+{% if field.field.widget.allow_multiple_selected %}
+<fieldset><legend class="form-label">{{ field.label }}{% if field.field.required %} <span aria-label="obligatorio">*</span>{% endif %}</legend>{{ field }}</fieldset>
+{% else %}
+<label class="confirmation-choice" for="{{ field.id_for_label }}">{{ field }}<span>{{ field.label }}{% if field.field.required %} <span aria-label="obligatorio">*</span>{% endif %}<small>Haz clic en la casilla o en este texto. Con teclado: Tab y barra espaciadora.</small></span></label>
+{% endif %}
+{% else %}
+<label class="form-label" for="{{ field.id_for_label }}">{{ field.label }}{% if field.field.required %} <span aria-label="obligatorio">*</span>{% endif %}</label>{{ field }}
+{% endif %}
+{% if field.help_text %}<div class="form-text" id="{{ field.auto_id }}_helptext">{{ field.help_text }}</div>{% endif %}
+{% if field.errors %}<div class="text-danger mt-1" id="{{ field.auto_id }}_error">{{ field.errors }}</div>{% endif %}
+</div>
+{% endfor %}
+<div class="d-flex flex-wrap gap-2"><button class="btn btn-primary" type="submit" {% if guidance.blockers %}disabled aria-describedby="requirements-title"{% endif %}>{{ title }}</button><a class="btn btn-outline-secondary" href="{% if work %}{% nav_url '/expedientes/' work.id '/' %}{% else %}/folios/{% endif %}">Volver sin guardar</a></div>
+<p class="form-progress" role="status" hidden>Procesando. Espera el resultado antes de repetir la acción.</p></form></section>
+<aside class="panel form-guide"><h2>Qué registra esta acción</h2>
+{% if action == 'deliver' %}<p>Prepara el expediente completo: carga inicial y todas las integraciones vigentes.</p><p>Si los documentos, conteos y datos de la entrega no cambiaron, reutiliza la misma entrega. El mensaje indicará si se creó una versión nueva.</p><p>Organizar no confirma el escaneo, no resuelve incidencias y no aprueba la entrega.</p>
+{% elif action == 'confirm_scan' %}<p>Abre los TIFF y compáralos con todas las hojas físicas de esta integración. Marca la casilla solo cuando el escaneo esté completo.</p><p>Esta confirmación no resuelve incidencias. Si agregas, retiras o sustituyes documentación, vuelve a revisar el estado del escaneo.</p>
+{% elif action == 'resolve_incident' %}<p>Selecciona el problema que ya corregiste y describe la solución y su comprobación. Se conserva el problema original en el historial.</p><p>Esto no confirma el escaneo ni aprueba la entrega. Atiende por separado los demás requisitos.</p>
+{% elif action == 'count' or action == 'confirm_count' %}<p>Cuenta solo las hojas que llegaron en la integración actual. Las anteriores ya forman parte del acumulado.</p><p>Una hoja física, un TIFF y una página digital son unidades diferentes.</p>
+{% elif action == 'integration' %}<p>La integración comienza después de aprobar la entrega anterior. Registra el nuevo acuse, su recepción real y el responsable.</p>
+{% elif action == 'approve' or action == 'finish_review' or action == 'begin_review' %}<p>Revisa la entrega exacta seleccionada, su identidad, documentos y conteos. Consulta su manifiesto desde el expediente.</p><p>El orden es: iniciar revisión → cotejar documentos → terminar revisión → aprobar. La devolución física se registra por separado.</p>
+{% else %}<p>Revisa la identidad y el ámbito seleccionado. El sistema conservará el operador y el motivo.</p>{% endif %}
+{% if work %}<p><a href="{% nav_url '/expedientes/' work.id '/#pendientes' %}">Ver requisitos y pendientes del expediente →</a></p>{% endif %}<a href="/ayuda/">Consultar ayuda →</a></aside></div>
+{% endblock %}

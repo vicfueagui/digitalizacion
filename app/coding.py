@@ -9,7 +9,7 @@ import uuid
 from pathlib import Path
 from . import VERSION
 from .core import ROOT, now, js
-from .workspace import portable_name
+from .import_policy import visible_name
 
 ALPHABET='ASDFGHJKLQWERTYUIOPZXCVBNM'
 SHORTCUTS=[a+b for a in ALPHABET[:8] for b in ALPHABET[:8]]
@@ -138,7 +138,9 @@ def stream_edit(source,target,page,ops):
 
 from .coding_v3 import CodingV3
 
-class CodingService(CodingV3):
+from .content_coding import ContentCoding
+
+class CodingService(ContentCoding, CodingV3):
     def __init__(self,store,root=None):
         self.store=store;self.root=store.workspace.root
         if root is not None and Path(root).resolve()!=self.root:
@@ -146,15 +148,19 @@ class CodingService(CodingV3):
         self.ensure_shortcuts();self.ensure_numeric()
 
     def ensure_shortcuts(self):
+        missing=self.store.rows("""SELECT c.id FROM catalogos c LEFT JOIN atajos a ON a.catalogo_id=c.id
+            WHERE c.tipo='documento' AND a.catalogo_id IS NULL ORDER BY c.codigo,c.id""")
+        if not missing:return
         with self.store.db:
-            used={r['secuencia'] for r in self.store.rows('SELECT * FROM atajos')}
-            for cat in self.store.rows("SELECT * FROM catalogos WHERE tipo='documento' ORDER BY codigo,id"):
-                if not self.store.rows('SELECT * FROM atajos WHERE catalogo_id=?',(cat['id'],)):
-                    seq=next((s for s in SHORTCUTS if s not in used),None)
-                    if not seq:continue  # Atajos antiguos opcionales; no limitar los numéricos.
-                    favorite=len(used)+1 if len(used)<9 else None
-                    if favorite and self.store.rows('SELECT catalogo_id FROM atajos WHERE favorito=?',(favorite,)):favorite=None
-                    self.store.db.execute('INSERT INTO atajos(catalogo_id,secuencia,favorito) VALUES(?,?,?)',(cat['id'],seq,favorite));used.add(seq)
+            existing=self.store.rows('SELECT secuencia,favorito FROM atajos')
+            used={r['secuencia'] for r in existing};favorites={r['favorito'] for r in existing}
+            for cat in missing:
+                seq=next((s for s in SHORTCUTS if s not in used),None)
+                if not seq:continue
+                favorite=len(used)+1 if len(used)<9 else None
+                if favorite in favorites:favorite=None
+                self.store.db.execute('INSERT INTO atajos(catalogo_id,secuencia,favorito) VALUES(?,?,?)',(cat['id'],seq,favorite))
+                used.add(seq);favorites.add(favorite)
 
     def catalog(self):
         self.ensure_shortcuts();self.ensure_numeric()
@@ -177,6 +183,8 @@ class CodingService(CodingV3):
     def work_dir(self,work):return self.path('datos/tiff/trabajo_'+str(int(work)))
 
     def active_work(self,work):
+        if self.store.rows("SELECT id FROM operaciones_almacen WHERE estado!='Completada'"):
+            raise ValueError('Hay una operación de almacenamiento pendiente. Reanuda su diario antes de cambiar TIFF.')
         if self.store.rows("SELECT id FROM operaciones_tiff WHERE trabajo_id=? AND estado='Preparada'",(work,)):
             raise ValueError('Existe una operación interrumpida. Pulsa Recuperar operación antes de continuar.')
         if not getattr(self,'_resuming_replacement',False) and self.store.rows("SELECT s.id FROM sustituciones_tiff s JOIN correcciones_tiff c ON c.id=s.correccion_id JOIN archivos_tiff a ON a.id=c.archivo_id WHERE a.trabajo_id=? AND s.fase!='Completada'",(work,)):
@@ -185,7 +193,7 @@ class CodingService(CodingV3):
         if not w['activo'] or w['estado']=='Expediente cerrado':raise ValueError('Reactiva o reabre el expediente antes de codificar.')
         return w
 
-    def recover(self,work):
+    def _recover_legacy(self,work):
         pending=self.store.rows("SELECT * FROM operaciones_tiff WHERE trabajo_id=? AND estado='Preparada' ORDER BY id",(work,))
         recovered=0
         for op in pending:
@@ -226,7 +234,7 @@ class CodingService(CodingV3):
 
     def files(self,work,order='Fecha escaneo',reverse=False):
         rows=self.store.rows('SELECT * FROM archivos_tiff WHERE trabajo_id=? AND activo=1',(work,))
-        keys={'Fecha escaneo':lambda r:(r['fecha_origen'],r['id']),'Fecha creación':lambda r:(r['creacion_origen'],r['id']),'Nombre':lambda r:portable_name(r['ruta']).casefold(),'Código':lambda r:(r['codigo'] or '',r['id'])}
+        keys={'Fecha escaneo':lambda r:(r['fecha_origen'],r['id']),'Fecha creación':lambda r:(r['creacion_origen'],r['id']),'Nombre':lambda r:visible_name(r).casefold(),'Código':lambda r:(r['codigo'] or '',r['id'])}
         return sorted(rows,key=keys[order],reverse=reverse)
 
     def file(self,ident):
@@ -276,45 +284,6 @@ class CodingService(CodingV3):
                 raise MoveRecoveryRequired('Movimiento interrumpido. Se conservaron los archivos; usa Recuperar operación.') from error
             raise
 
-    def import_files(self,work,paths,allow_duplicates=False,on_import=None):
-        self.active_work(work);base=self.work_dir(work)
-        self.path(base/'entrada').mkdir(parents=True,exist_ok=True)
-        self.path(base/'originales').mkdir(exist_ok=True)
-        result={'importados':0,'duplicados':0,'errores':[]}
-        for source in paths:
-            source=Path(source).resolve()
-            try:
-                if source.suffix.lower() not in ('.tif','.tiff'):raise ValueError('No es un TIFF.')
-                if (self.root/'datos'/'tiff') in source.parents:raise ValueError('Selecciona escaneos externos, no copias ya gestionadas.')
-                pages=len(page_info(source,True));sha=digest(source)
-                if self.store.rows('SELECT id FROM archivos_tiff WHERE trabajo_id=? AND hash_original=?',(work,sha)):
-                    result['duplicados']+=1
-                    if not allow_duplicates:continue
-                stat=source.stat();key=uuid.uuid4().hex
-                original=self.path(base/'originales'/(key+source.suffix.lower()))
-                # UUID además de reserva exclusiva: nunca eliminar una colisión ajena al recuperar.
-                target=self.path(base/'entrada'/(key+'_'+source.name))
-                op=self.log(work,None,'importar',{'fuente':str(source),'original':self.relative(original),'copia':self.relative(target)})
-                try:
-                    self.copy_new(source,original);self.copy_new(original,target)
-                    if digest(original)!=sha or digest(target)!=sha:raise ValueError('El escaneo cambió durante la copia.')
-                    with self.store.db:
-                        ident=self.store.db.execute('INSERT INTO archivos_tiff(trabajo_id,ruta,original,hash_original,hash_actual,paginas,fecha_origen,creacion_origen,importado) VALUES(?,?,?,?,?,?,?,?,?)',
-                            (work,self.relative(target),self.relative(original),sha,sha,pages,stat.st_mtime,stat.st_ctime,now())).lastrowid
-                        from .assets import imported
-                        imported(self,ident,source)
-                        if on_import:on_import(ident)
-                        self.invalidate(work);self.store.audit('archivos_tiff',ident,'importar',None,{'ruta':self.relative(target),'sha256':sha},'Copia verificada; escaneo original intacto');self.finish(op,'Completada')
-                    result['importados']+=1
-                except Exception:
-                    # La operación preparada se recupera a cuarentena, sin borrar documentos.
-                    raise
-            except Exception as e:
-                result['errores'].append(source.name+': '+str(e))
-                if self.store.rows("SELECT id FROM operaciones_tiff WHERE trabajo_id=? AND estado='Preparada'",(work,)):
-                    result['errores'].append('Importación detenida. Usa Recuperar operación antes de continuar.')
-                    break
-        return result
 
     @staticmethod
     def free_name(path,exclude=None):
@@ -331,163 +300,11 @@ class CodingService(CodingV3):
         code=match[1].upper()
         return next((c for c in self.catalog() if c['codigo']==code),None)
 
-    def rename(self,ident,name,code=None):
-        row,old=self.checked(ident)
-        if not name or name!=Path(name).name or any(ch in name for ch in '<>:"/\\|?*') or name.endswith((' ','.')) or len(name)>150:
-            raise ValueError('Nombre inválido. Sin rutas ni caracteres especiales; máximo 150 caracteres.')
-        cat=self.code_for_name(name)
-        if not cat:raise ValueError('El nombre debe comenzar con un código activo, por ejemplo DP-01 (2).tif.')
-        target=self.work_dir(row['trabajo_id'])/'entrada'/name
-        target.parent.mkdir(parents=True,exist_ok=True)
-        if any(p.name.casefold()==name.casefold() and p.resolve()!=old.resolve() for p in target.parent.iterdir()):raise ValueError('Ya existe ese nombre. No se sobrescribió ningún archivo.')
-        if target.resolve()==old.resolve() and row['codigo']==cat['codigo']:return row
-        op=self.log(row['trabajo_id'],ident,'renombrar',{'antes':self.relative(old),'despues':self.relative(target)})
-        moved=False
-        try:
-            if old.resolve()!=target.resolve():self.move_file(old,target);moved=True
-            with self.store.db:
-                self.store.db.execute("UPDATE archivos_tiff SET ruta=?,codigo=?,estado='Entrada' WHERE id=?",(self.relative(target),cat['codigo'],ident));self.invalidate(row['trabajo_id'])
-                from .assets import lifecycle
-                lifecycle(self,ident,'Activo')
-                self.store.audit('archivos_tiff',ident,'renombrar',row,self.file(ident),'Codificación '+cat['codigo']);self.finish(op,'Completada')
-        except Exception as error:
-            if getattr(error,'requires_recovery',False):raise
-            if moved:self.move_file(target,old)
-            with self.store.db:self.finish(op,'Fallida sin cambios')
-            raise
-        return self.file(ident)
 
-    def assign(self,ident,code):
-        row,old=self.checked(ident)
-        if row['codigo']==code:return row
-        if not any(c['codigo']==code for c in self.catalog()):raise ValueError('Código no activo.')
-        base=self.work_dir(row['trabajo_id'])/'entrada'
-        # Reservar también los nombres ya organizados en las otras carpetas.
-        occupied={portable_name(r['ruta']).casefold() for r in self.files(row['trabajo_id']) if r['id']!=ident}
-        occupied|={p.name.casefold() for p in base.iterdir() if p.resolve()!=old.resolve()}
-        name=code+old.suffix.lower();n=2
-        while name.casefold() in occupied:name=code+' ('+str(n)+')'+old.suffix.lower();n+=1
-        return self.rename(ident,name,code)
 
-    def save_edit(self,ident,page,ops,checkpoint=None):
-        if not ops:return
-        row,path=self.checked(ident);base=self.work_dir(row['trabajo_id'])/'revisiones';base.mkdir(exist_ok=True)
-        revision=self.path(base/(uuid.uuid4().hex+'.tif'));temp=path.with_name('.edit_'+uuid.uuid4().hex+'.tmp')
-        try:
-            stream_edit(path,temp,page,ops)
-            self.copy_new(path,revision)
-            if digest(revision)!=row['hash_actual']:raise ValueError('No se pudo verificar el respaldo de edición.')
-            op=self.log(row['trabajo_id'],ident,'editar',{'pagina':page+1,'operaciones':ops,'respaldo':self.relative(revision),'destino':row['ruta']})
-            replaced=False
-            try:
-                sha=digest(temp);os.replace(str(temp),str(path));replaced=True
-                with self.store.db:
-                    self.store.db.execute('INSERT INTO revisiones_tiff(archivo_id,ruta,fecha,operacion,hash) VALUES(?,?,?,?,?)',(ident,self.relative(revision),now(),js({'pagina':page+1,'ops':ops}),row['hash_actual']))
-                    self.store.db.execute('UPDATE archivos_tiff SET hash_actual=? WHERE id=?',(sha,ident));self.invalidate(row['trabajo_id'])
-                    from .assets import changed
-                    changed(self,ident,row,revision,'Edición de página')
-                    self.store.audit('archivos_tiff',ident,'editar página',row,self.file(ident),js({'pagina':page+1,'ops':ops,'respaldo':self.relative(revision)}));self.finish(op,'Completada')
-                    if checkpoint:checkpoint()
-            except Exception:
-                if replaced:shutil.copy2(str(revision),str(temp));os.replace(str(temp),str(path))
-                with self.store.db:self.finish(op,'Fallida sin cambios')
-                raise
-        finally:
-            if temp.exists():temp.unlink()
 
-    def restore_original(self,ident,revision_id=None):
-        row,path=self.checked(ident);original=self.path(row['original'])
-        restored_hash=row['hash_original'];label='Restaurar original'
-        if revision_id is not None:
-            revisions=self.store.rows('SELECT * FROM revisiones_tiff WHERE id=? AND archivo_id=?',(revision_id,ident))
-            if not revisions:raise ValueError('La revisión pertenece a otro documento.')
-            original=self.path(revisions[0]['ruta']);restored_hash=revisions[0]['hash'];label='Restaurar revisión '+str(revision_id)
-        if digest(original)!=restored_hash:raise ValueError('La evidencia no coincide con su huella.')
-        if len(page_info(original,True))!=row['paginas']:raise ValueError('La evidencia tiene otra cantidad de páginas.')
-        base=self.work_dir(row['trabajo_id'])/'revisiones';base.mkdir(exist_ok=True);revision=self.path(base/(uuid.uuid4().hex+'.tif'))
-        self.copy_new(path,revision);temp=path.with_name('.restore_'+uuid.uuid4().hex+'.tmp')
-        op=self.log(row['trabajo_id'],ident,'restaurar original',{'ruta':row['ruta'],'respaldo':self.relative(revision)})
-        try:
-            shutil.copy2(str(original),str(temp));os.replace(str(temp),str(path))
-            with self.store.db:
-                self.store.db.execute('INSERT INTO revisiones_tiff(archivo_id,ruta,fecha,operacion,hash) VALUES(?,?,?,?,?)',(ident,self.relative(revision),now(),label,row['hash_actual']))
-                self.store.db.execute('UPDATE archivos_tiff SET hash_actual=? WHERE id=?',(restored_hash,ident));self.invalidate(row['trabajo_id'])
-                from .assets import changed
-                changed(self,ident,row,revision,label)
-                for correction in self.store.rows("SELECT * FROM correcciones_tiff WHERE archivo_id=? AND estado='Página sustituida'",(ident,)):
-                    self.store.db.execute("UPDATE correcciones_tiff SET estado='Pendiente',resuelto=NULL,nuevo_id=NULL WHERE id=?",(correction['id'],))
-                    self.store.db.execute("UPDATE incidencias SET estado='Abierta',resuelto=NULL WHERE id=?",(correction['incidencia_id'],))
-                self.store.audit('archivos_tiff',ident,'restaurar original',row,self.file(ident),'Restauración solicitada por el operador');self.finish(op,'Completada')
-        except Exception:
-            shutil.copy2(str(revision),str(temp));os.replace(str(temp),str(path))
-            with self.store.db:self.finish(op,'Fallida sin cambios')
-            raise
 
-    def plan(self,work):
-        w=self.active_work(work);rows=self.files(work);plan=[]
-        if self.store.rows("SELECT s.id FROM sustituciones_tiff s JOIN correcciones_tiff c ON c.id=s.correccion_id JOIN archivos_tiff a ON a.id=c.archivo_id WHERE a.trabajo_id=? AND s.fase!='Completada'",(work,)):raise ValueError('Hay una sustitución interrumpida. Usa Recuperar operación.')
-        if self.store.rows("SELECT c.id FROM correcciones_tiff c JOIN archivos_tiff a ON a.id=c.archivo_id WHERE a.trabajo_id=? AND c.estado='Pendiente'",(work,)):raise ValueError('Hay correcciones pendientes. Resuélvelas en Reescaneos antes de generar el inventario.')
-        if w['fisicos'] is None:raise ValueError('Confirma primero el conteo físico para generar el reporte.')
-        dest=self.work_dir(work)/w['curp']
-        for row in rows:
-            _,source=self.checked(row['id']);cat=self.code_for_name(source.name)
-            if not cat:raise ValueError('Falta codificar: '+source.name)
-            if cat['carpeta'] not in ('PERSONALES','FEDERAL'):raise ValueError('Revisa la carpeta del código '+cat['codigo'])
-            target=self.path(dest/cat['carpeta']/source.name)
-            if target.parent.exists() and any(p.name.casefold()==target.name.casefold() and p.resolve()!=source.resolve() for p in target.parent.iterdir()):raise ValueError('Colisión en destino: '+target.name)
-            measured=len(page_info(source,True))
-            if measured!=row['paginas']:raise ValueError('Las páginas del TIFF no coinciden con su registro.')
-            plan.append({'id':row['id'],'source':self.relative(source),'target':self.relative(target),'carpeta':cat['carpeta'],'codigo':cat['codigo'],'paginas':row['paginas']})
-        targets=[x['target'].casefold() for x in plan]
-        if len(targets)!=len(set(targets)):raise ValueError('Dos archivos comparten nombre de destino.')
-        # No ocultar archivos añadidos por fuera del módulo en carpetas de destino.
-        known={str(self.path(r['ruta'])).casefold() for r in rows}
-        if dest.exists():
-            unknown=[p for p in dest.rglob('*') if p.is_file() and p.suffix.lower() in ('.tif','.tiff') and str(p.resolve()).casefold() not in known]
-            if unknown:raise ValueError('Hay TIFF externos no registrados en el destino. Revisa: '+unknown[0].name)
-        return plan
 
-    def organize(self,work):
-        from .integrations import Integrations
-        Integrations(self.store).check_delivery(work)
-        with self.store.db:self.invalidate(work)
-        plan=self.plan(work);w=self.active_work(work);dest=self.work_dir(work)/w['curp'];moved=[]
-        for folder in ('PERSONALES','FEDERAL'):self.path(dest/folder).mkdir(parents=True,exist_ok=True)
-        for item in plan:
-            old=self.path(item['source']);target=self.path(item['target']);row=self.file(item['id'])
-            op=self.log(work,row['id'],'organizar',item)
-            changed=old.resolve()!=target.resolve();did_move=False
-            try:
-                if changed:self.move_file(old,target);did_move=True
-                with self.store.db:
-                    self.store.db.execute("UPDATE archivos_tiff SET ruta=?,codigo=?,estado='Organizado' WHERE id=?",(self.relative(target),item['codigo'],row['id']))
-                    from .assets import lifecycle
-                    lifecycle(self,row['id'],'Activo')
-                    self.store.audit('archivos_tiff',row['id'],'organizar',row,self.file(row['id']),'Organización por catálogo activo');self.finish(op,'Completada')
-                if changed:moved.append(item)
-            except Exception as error:
-                if getattr(error,'requires_recovery',False):raise
-                if did_move:self.move_file(target,old)
-                with self.store.db:self.finish(op,'Fallida sin cambios')
-                raise ValueError('La organización se detuvo. Los archivos ya organizados siguen registrados. Corrige el problema y vuelve a previsualizar.')
-        payload=self.metrics(work,plan,moved,dest)
-        stamp=dt.datetime.now().isoformat(timespec='seconds');unique=uuid.uuid4().hex
-        out=self.store.workspace.reports/('codificacion_'+unique);out.mkdir(parents=True)
-        self.store.csv_write(out/'inventario.csv',[dict(payload,FOLIO=self.store.one('folios',w['folio_id'])['numero'],LEGAJO=w['legajo'],TRABAJO_ID=work,ALCANCE='Legajo',ID_EJECUCION=unique)])
-        self.store.csv_write(out/'archivos.csv',[{'id':i['id'],'codigo':i['codigo'],'carpeta':i['carpeta'],'paginas':i['paginas'],'ruta':i['target']} for i in plan])
-        with self.store.db:
-            self.store.db.execute('INSERT INTO ejecuciones(huella,curp,fecha,payload,trabajo_id,ambito,valido,observacion) VALUES(?,?,?,?,?,?,?,?)',(unique,w['curp'],stamp,js(payload),work,'Legajo',1,'Generado por módulo de codificación '+VERSION+'; trabajo '+str(work)))
-            self.store.db.execute('DELETE FROM inventario_pendiente WHERE trabajo_id=?',(work,))
-            self.store.db.execute('UPDATE trabajos SET carpetas=1 WHERE id=?',(work,))
-            self.store.audit('trabajos',work,'inventario TIFF',None,{'archivos':len(plan),'reporte':str(out)},'Archivos verificados y separados por trabajo/legajo')
-        from .delivery import Deliveries
-        try:
-            if plan:Deliveries(self.store).prepare(work)
-            else:Deliveries(self.store).validate(work)
-        except Exception:
-            with self.store.db:self.invalidate(work)
-            raise
-        return out
 
     def metrics(self,work,items,moved,dest):
         # Esquema explícito idéntico en métricas al original, origen APP identificado sin fingir ejecución BAT.

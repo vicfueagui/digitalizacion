@@ -7,7 +7,7 @@ from pathlib import Path
 from importlib.metadata import version
 
 from app.backup import (create_backup, verify_backup, restore_backup, snapshot,
-                        check_database, sha256)
+                        check_database, sha256, copy_preserving)
 from app.manifests import checked_files, plain_path
 
 PRIVATE = {'config.json', 'acceso.sqlite3', 'solicitudes.sqlite3', 'origen.sqlite3'}
@@ -42,7 +42,7 @@ def create_web_backup(store, destination):
     # Preservar la procedencia exacta antes de normalizar rutas en la copia portable.
     snapshot(store.db, private / 'origen.sqlite3')
     source_config = plain_path(store.workspace.root, '.web/config.json')
-    shutil.copy2(str(source_config), str(private / 'config.json'))
+    copy_preserving(source_config, private / 'config.json')
     for name in ('acceso.sqlite3', 'solicitudes.sqlite3'):
         source = plain_path(store.workspace.root, '.web/' + name)
         db = sqlite3.connect(source.as_uri() + '?mode=ro', uri=True)
@@ -112,7 +112,7 @@ def restore_web_backup(source, destination):
     private.mkdir()
     for name, digest in manifest['private'].items():
         out = private / name
-        shutil.copy2(str(plain_path(source, 'privado/' + name)), str(out))
+        copy_preserving(plain_path(source, 'privado/' + name), out)
         if sha256(out) != digest:
             raise ValueError('Copia privada no coincide: ' + name)
     # Las cuentas y claves se conservan. Las sesiones abiertas deben iniciar otra vez.

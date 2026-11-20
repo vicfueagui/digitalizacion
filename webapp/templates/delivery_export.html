@@ -1,0 +1,20 @@
+{% extends 'base.html' %}{% load navigation_tags %}
+{% block title %}Exportar entrega {{ delivery.numero }}{% endblock %}
+{% block content %}
+<a href="{% nav_url '/expedientes/' work_id '/#entregas' %}">← Volver al expediente</a>
+<div class="page-heading mt-3"><div><div class="eyebrow">COPIA PARA ENTREGAR</div><h1>Exportar entrega {{ delivery.numero }}</h1><p><span class="identity-curp">{{ folder }}</span> · Estado: {{ delivery.estado }}</p></div></div>
+<section class="panel" data-export-delivery data-base="/expedientes/{{ work_id }}/entrega/{{ delivery.id }}/exportar/" data-folder="{{ folder }}">
+  <h2>Elige dónde guardar esta entrega</h2>
+  <p>Selecciona una carpeta de tu equipo o memoria USB. Dentro se creará <strong>{{ folder }}</strong> con los {{ total }} TIFF de esta entrega y su manifiesto de comprobación.</p>
+  <ul>{% for name, count in groups %}<li><strong>{{ name }}</strong>: {{ count }} archivo{{ count|pluralize }} TIFF.</li>{% endfor %}</ul>
+  <p class="notice">HL se organiza en FEDERAL; DP y FP en PERSONALES. Solo se crean las carpetas que contienen documentos. Se copia esta entrega exacta, aunque el expediente tenga cambios posteriores.</p>
+  <p>Si ya existe una carpeta con esta CURP, elige otro destino para conservar ambas copias. No se mezclan ni reemplazan entregas. Exportar no aprueba la revisión ni registra la devolución física.</p>
+  <div class="toolbar">{% csrf_token %}<button class="btn btn-primary" type="button" data-export-choose>Elegir carpeta y exportar</button><button class="btn btn-outline-secondary" type="button" data-export-cancel hidden>Detener exportación</button></div>
+  <p class="mt-3" data-export-status role="status" aria-live="polite">Listo para elegir una carpeta.</p>
+  <progress data-export-progress class="w-100" value="0" max="100" hidden aria-label="Avance de la exportación"></progress>
+  <p data-export-session hidden><a href="/acceso/">Volver a iniciar sesión</a>. Conserva cualquier carpeta marcada INCOMPLETA y usa un destino nuevo para el siguiente intento.</p>
+  <p class="small muted">Mantén abierta esta página hasta ver «Exportación completa y verificada». Si se interrumpe, la carpeta conserva INCOMPLETA.txt y no debe distribuirse.</p>
+  <noscript><p class="notice notice-error">Activa JavaScript y abre esta aplicación en Edge o Chrome para elegir una carpeta.</p></noscript>
+</section>
+<script src="/static/delivery-export.js" defer></script>
+{% endblock %}

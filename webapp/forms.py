@@ -7,15 +7,58 @@ from app.review import OBSERVATION_TYPES
 LABELS = {'folio': 'Registrar folio', 'expected': 'Añadir expediente esperado', 'receipt': 'Registrar recepción del folio',
           'accept': 'Cotejar y aceptar selección', 'difference': 'Revisar diferencia de recepción', 'legajos': 'Desglosar legajos',
           'assign': 'Asignar responsable', 'integration': 'Recibir nueva integración', 'count': 'Añadir bloque de hojas',
-          'confirm_count': 'Confirmar conteo actual', 'edit_count': 'Corregir bloque de conteo', 'state': 'Registrar etapa',
+          'confirm_count': 'Confirmar conteo actual', 'edit_count': 'Corregir bloque de conteo',
+          'confirm_scan': 'Confirmar escaneo completo', 'reopen_scan': 'Reabrir escaneo con motivo',
+          'reopen': 'Reabrir expediente aprobado', 'finish_review': 'Terminar revisión documental',
           'card': 'Prioridad y seguimiento', 'custody': 'Registrar devolución / custodia', 'upload': 'Importar TIFF',
           'code': 'Codificar documento', 'rename': 'Renombrar TIFF', 'edit': 'Girar o recortar una página',
           'original': 'Restaurar imagen original', 'batch': 'Retirar / recuperar selección', 'recover': 'Recuperar operación TIFF',
           'correction': 'Solicitar reescaneo', 'replace': 'Aplicar reescaneo', 'resolve_correction': 'Resolver sin reemplazo',
           'deliver': 'Organizar / entregar expediente completo', 'validate': 'Validar expediente', 'begin_review': 'Iniciar revisión de entrega',
           'approve': 'Aprobar entrega exacta', 'observe': 'Registrar observación', 'respond': 'Responder / validar observación',
-          'incident': 'Registrar incidencia', 'catalog': 'Añadir código documental', 'directory': 'Añadir al directorio',
+          'incident': 'Registrar incidencia', 'resolve_incident': 'Resolver incidencia con evidencia', 'catalog': 'Añadir código documental', 'directory': 'Añadir al directorio',
           'backup': 'Crear respaldo completo', 'export_delivery': 'Exportar copia de entrega'}
+
+
+REASONS = {
+    'confirm_scan': 'Confirmación del escaneo completo de la integración actual tras el cotejo físico y digital.',
+    'confirm_count': 'Confirmación del total de hojas físicas de la integración actual.',
+    'deliver': 'Preparación de la entrega completa actualizada; reutilizar la entrega vigente si su contenido no cambió.',
+    'validate': 'Solicitud de comprobación de integridad, conteos y codificación del expediente actual.',
+    'begin_review': 'Inicio del cotejo documental de la entrega seleccionada.',
+    'finish_review': 'Registro del cotejo terminado de los documentos y conteos de la entrega seleccionada.',
+    'approve': 'Aprobación expresa de la entrega seleccionada después de terminar su revisión documental.',
+    'count': 'Registro de un bloque de hojas físicas de la integración actual.',
+    'upload': 'Incorporación de los TIFF seleccionados a la integración actual.',
+    'backup': 'Creación de un respaldo privado del estado actual de la aplicación.',
+}
+DETAIL_REASONS = {
+    'resolve_incident': 'Solución aplicada:\nComprobación realizada:',
+    'incident': 'Problema detectado:\nDocumento o etapa afectada:',
+    'observe': 'Hallazgo de revisión:\nCorrección solicitada:',
+    'respond': 'Respuesta a la observación:\nComprobación o evidencia:',
+    'correction': 'Problema de la imagen:\nCorrección necesaria:',
+    'replace': 'Reescaneo aplicado:\nComprobación del reemplazo:',
+    'resolve_correction': 'Razón para resolver sin reemplazo:\nComprobación realizada:',
+    'reopen': 'Motivo de reapertura:\nTrabajo que se requiere corregir:',
+    'reopen_scan': 'Motivo para reabrir el escaneo:\nDocumentación por completar o corregir:',
+    'edit_count': 'Motivo de la corrección del conteo:\nComprobación física realizada:',
+    'difference': 'Diferencia encontrada:\nResultado del cotejo físico:',
+    'batch': 'Motivo del retiro o recuperación:\nDocumentos comprobados:',
+}
+
+
+class ActionForm(forms.Form):
+    def clean_motivo(self):
+        value = self.cleaned_data['motivo'].strip()
+        template = DETAIL_REASONS.get(self.action)
+        if template:
+            detail = value
+            for heading in template.splitlines():
+                detail = detail.replace(heading, '')
+            if not detail.strip():
+                raise forms.ValidationError('Completa el texto sugerido con lo que ocurrió y cómo lo comprobaste.')
+        return value
 
 
 class MultipleInput(forms.ClearableFileInput):
@@ -38,7 +81,8 @@ class MultipleFiles(forms.FileField):
 
 
 def action_form(action, context, data=None, files=None):
-    f = forms.Form(data=data, files=files)
+    f = ActionForm(data=data, files=files)
+    f.action = action
     def text(key, label, required=True, initial='', help_text=''):
         f.fields[key] = forms.CharField(label=label, required=required, max_length=2000, initial=initial, help_text=help_text)
     def number(key, label, minimum=0, required=True, initial=None):
@@ -87,7 +131,8 @@ def action_form(action, context, data=None, files=None):
             f.fields['anular'] = forms.BooleanField(label='Anular el bloque con motivo', required=False)
         number('cantidad', 'Hojas físicas del bloque', 1, initial=1)
     elif action == 'confirm_count': check('Comprobé los bloques y el total de hojas físicas de esta integración.')
-    elif action == 'state': choice('estado', 'Nueva etapa', [(x, x) for x in STATES])
+    elif action == 'confirm_scan': check('Cotejé las hojas físicas y todos los TIFF de esta integración; el escaneo está completo.')
+    elif action in ('reopen','reopen_scan'): check('Reabrir para corregir, conservando conteos, documentos, entregas y evidencias anteriores.')
     elif action == 'card':
         choice('prioridad', 'Prioridad', [(x, x) for x in ['Baja', 'Normal', 'Alta', 'Urgente']]); date(label='Fecha objetivo', required=False)
         for key, label in [('notas', 'Nota de seguimiento'), ('etiqueta', 'Etiqueta'), ('bloqueo', 'Bloqueo a resolver')]: text(key, label, False)
@@ -113,10 +158,10 @@ def action_form(action, context, data=None, files=None):
         if action == 'replace':
             choice('nuevo', 'TIFF importado de reemplazo', [(r['id'], '#{} · {}'.format(r['id'], r['nombre'])) for r in context.get('files', []) if r['activo']])
             choice('tipo', 'Alcance', [('pagina', 'Sustituir la página marcada'), ('documento', 'Sustituir documento')])
-    elif action in ('begin_review', 'approve', 'export_delivery'):
+    elif action in ('begin_review', 'finish_review', 'approve', 'export_delivery'):
         delivery()
-        if action == 'approve': check('Revisé y cotejé esta entrega exacta; sus documentos y conteos son correctos.')
-    elif action == 'deliver': check('Generar una nueva entrega del expediente completo actualizado, conservando las anteriores.')
+        if action in ('approve','finish_review'): check('Revisé y cotejé esta entrega exacta; sus documentos y conteos son correctos.')
+    elif action == 'deliver': check('Preparar el expediente completo actualizado. Si no cambió, reutilizar la misma entrega; conservar siempre las anteriores.')
     elif action == 'observe':
         choice('sesion', 'Sesión abierta', [(r['id'], r['inicio'] + ' · ' + r['revisor']) for r in context.get('sessions', [])])
         choice('tipo', 'Tipo de observación', [(x, x) for x in OBSERVATION_TYPES]); text('persona', 'Responsable de corregir'); text('ubicacion', 'Ubicación física', False)
@@ -125,12 +170,20 @@ def action_form(action, context, data=None, files=None):
         choice('observacion', 'Observación', [(r['id'], '#{} · {} · {}'.format(r['id'], r['estado'], r['descripcion'])) for r in context.get('observations', [])])
         choice('estado', 'Respuesta', [(x, x) for x in ['En corrección', 'Resuelta', 'Validada', 'Abierta', 'Anulada']]); delivery(); f.fields['entrega'].required = False
     elif action == 'incident': text('documento', 'Código o referencia del documento', False)
+    elif action == 'resolve_incident':
+        choice('incidencia', 'Incidencia abierta que se resolvió', [(r['id'], '#{} · {}'.format(r['id'], r['problema'])) for r in context.get('incidents', []) if r['estado'] == 'Abierta'])
+        check('Comprobé que esta incidencia está resuelta y describí la solución real en el motivo.')
     elif action == 'catalog':
         text('codigo', 'Código'); choice('carpeta', 'Clasificación', [('PERSONALES', 'Personales'), ('FEDERAL', 'Federal')]); text('titulo', 'Nombre del documento')
     elif action == 'directory':
         choice('tipo', 'Tipo', [(x, x) for x in ['persona', 'area', 'sistema', 'ubicacion']]); text('nombre', 'Nombre')
-    text('motivo', 'Motivo o evidencia', initial='Comprobación realizada por el operador' if action == 'validate' else '')
-    f.fields['motivo'].widget = forms.Textarea(attrs={'rows': 3})
+    text('motivo', 'Motivo o evidencia', initial=DETAIL_REASONS.get(action, REASONS.get(action, LABELS[action] + '.')),
+         help_text=('Completa esta guía con la solución o el hallazgo real. No se acepta la plantilla vacía.' if action in DETAIL_REASONS else
+                    'Texto sugerido editable. Ajústalo a lo que realizaste; se guardará junto con tu usuario y la fecha.'))
+    f.fields['motivo'].widget = forms.Textarea(attrs={'rows': 4})
+    if 'confirmado' in f.fields:
+        # El motivo se lee antes de dar la conformidad; nunca se marca por defecto.
+        f.order_fields([k for k in f.fields if k != 'confirmado'] + ['confirmado'])
     for field in f.fields.values():
         if isinstance(field.widget, forms.CheckboxInput): field.widget.attrs['class'] = 'form-check-input'
         elif not isinstance(field.widget, forms.CheckboxSelectMultiple): field.widget.attrs['class'] = 'form-select' if isinstance(field.widget, forms.Select) else 'form-control'

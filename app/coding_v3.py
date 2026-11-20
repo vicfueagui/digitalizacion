@@ -4,7 +4,7 @@ import os
 import uuid
 from pathlib import Path
 from .core import now,js
-from .workspace import portable_name
+from .import_policy import visible_name
 
 
 def preview_image(image,size):
@@ -39,15 +39,19 @@ class NumericInput:
 
 class CodingV3:
     def ensure_numeric(self):
+        missing=self.store.rows("""SELECT c.id,c.codigo FROM catalogos c
+            LEFT JOIN atajos_numericos n ON n.catalogo_id=c.id
+            WHERE c.tipo='documento' AND n.catalogo_id IS NULL ORDER BY c.codigo""")
+        if not missing:return
         with self.store.db:
-            for cat in self.store.rows("SELECT * FROM catalogos WHERE tipo='documento' ORDER BY codigo"):
-                if self.store.rows('SELECT * FROM atajos_numericos WHERE catalogo_id=?',(cat['id'],)):continue
+            used={(r['combinacion'],r['numero']) for r in self.store.rows('SELECT combinacion,numero FROM atajos_numericos')}
+            for cat in missing:
                 combo,num=default_shortcut(cat['codigo'])
-                if not 1<=num<=999:num=None
-                if num is None or self.store.rows('SELECT * FROM atajos_numericos WHERE combinacion=? AND numero=?',(combo,num)):
-                    num=next((n for n in range(1,1000) if not self.store.rows('SELECT * FROM atajos_numericos WHERE combinacion=? AND numero=?',(combo,n))),None)
+                if not 1<=num<=999 or (combo,num) in used:
+                    num=next((n for n in range(1,1000) if (combo,n) not in used),None)
                 if num is None:raise ValueError('No quedan atajos numéricos disponibles.')
                 self.store.db.execute('INSERT INTO atajos_numericos VALUES(?,?,?)',(cat['id'],combo,num))
+                used.add((combo,num))
 
     def set_numeric(self,cid,combo,number):
         if combo not in ('Ctrl','Ctrl+Shift') or not str(number).isdigit() or not 1<=int(number)<=999:raise ValueError('Combinación Ctrl o Ctrl+Shift y número entero de 1 a 999.')
@@ -60,7 +64,7 @@ class CodingV3:
         row,path=self.checked(ident)
         if not location.strip() or not problem.strip() or not 1<=int(page)<=row['paginas']:raise ValueError('Indica página TIFF, ubicación de la hoja física y problema.')
         with self.store.db:
-            incident=self.store.db.execute("INSERT INTO incidencias(trabajo_id,codigo_snapshot,documento,problema,accion,creado) VALUES(?,?,?,?,?,?)",(row['trabajo_id'],'REESCANEO',path.name+' / página '+str(page),problem,'Ubicación física: '+location,now())).lastrowid
+            incident=self.store.db.execute("INSERT INTO incidencias(trabajo_id,codigo_snapshot,documento,problema,accion,creado) VALUES(?,?,?,?,?,?)",(row['trabajo_id'],'REESCANEO',visible_name(row)+' / página '+str(page),problem,'Ubicación física: '+location,now())).lastrowid
             ident_c=self.store.db.execute('INSERT INTO correcciones_tiff(archivo_id,pagina,ubicacion,problema,creado,incidencia_id) VALUES(?,?,?,?,?,?)',(ident,page,location,problem,now(),incident)).lastrowid
             self.invalidate(row['trabajo_id']);self.store.audit('correcciones_tiff',ident_c,'marcar',None,{'archivo':ident,'pagina':page,'ubicacion':location,'problema':problem},'Requiere nuevo escaneo')
         return ident_c
@@ -72,53 +76,7 @@ class CodingV3:
             LEFT JOIN catalogos cat ON cat.codigo=a.codigo AND cat.tipo='documento'
             WHERE a.trabajo_id=? ORDER BY c.id''',(work,))
 
-    def exclude(self,ident,reason,checkpoint=None):
-        row,path=self.checked(ident)
-        if not reason.strip():raise ValueError('Indica por qué se retira el TIFF.')
-        target=self.path(self.work_dir(row['trabajo_id'])/'retirados'/(str(ident)+'_'+path.name));target.parent.mkdir(exist_ok=True)
-        if target.exists():target=target.with_name(uuid.uuid4().hex+'_'+target.name)
-        op=self.log(row['trabajo_id'],ident,'renombrar',{'antes':row['ruta'],'despues':self.relative(target),'baja':True})
-        moved=False
-        try:
-            self.move_file(path,target);moved=True
-            with self.store.db:
-                self.store.db.execute("UPDATE archivos_tiff SET ruta=?,activo=0,estado='Retirado' WHERE id=?",(self.relative(target),ident));self.invalidate(row['trabajo_id'])
-                from .assets import lifecycle
-                lifecycle(self,ident,'Retirado')
-                self.store.audit('archivos_tiff',ident,'retirar',row,self.file(ident),reason);self.finish(op,'Completada')
-                if checkpoint:checkpoint()
-        except Exception as error:
-            if getattr(error,'requires_recovery',False):raise
-            if moved:self.move_file(target,path)
-            with self.store.db:self.finish(op,'Fallida sin cambios')
-            raise
 
-    def restore_removed(self,ident,reason):
-        from .coding import digest
-        row=self.file(ident);self.active_work(row['trabajo_id'])
-        if row['activo']:raise ValueError('El archivo ya está activo.')
-        if self.store.rows('SELECT id FROM archivos_tiff WHERE trabajo_id=? AND documento_id=? AND activo=1',(row['trabajo_id'],row['documento_id'])):
-            raise ValueError('Ya hay una versión activa de este documento. Retírala con motivo antes de recuperar la anterior.')
-        if not reason.strip():raise ValueError('Indica motivo.')
-        source=self.path(row['ruta'])
-        if not source.exists() or digest(source)!=row['hash_actual']:raise ValueError('No se pudo verificar el TIFF retirado.')
-        # Mantener el nombre original si está disponible.
-        name=portable_name(row['ruta']).split('_',1)[-1]
-        target=self.free_name(self.work_dir(row['trabajo_id'])/'entrada'/name)
-        op=self.log(row['trabajo_id'],ident,'renombrar',{'antes':row['ruta'],'despues':self.relative(target)})
-        moved=False
-        try:
-            self.move_file(source,target);moved=True
-            with self.store.db:
-                self.store.db.execute("UPDATE archivos_tiff SET ruta=?,activo=1,estado='Entrada' WHERE id=?",(self.relative(target),ident));self.invalidate(row['trabajo_id'])
-                from .assets import lifecycle
-                lifecycle(self,ident,'Activo')
-                self.store.audit('archivos_tiff',ident,'restaurar retirado',row,self.file(ident),reason);self.finish(op,'Completada')
-        except Exception as error:
-            if getattr(error,'requires_recovery',False):raise
-            if moved:self.move_file(target,source)
-            with self.store.db:self.finish(op,'Fallida sin cambios')
-            raise
 
     def replace_correction(self,cid,new_id,reason):
         self.begin_replacement(cid,new_id,reason,'completo')

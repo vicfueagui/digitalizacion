@@ -2,7 +2,7 @@ from django.db import transaction
 import threading
 from .models import DeskPreferences
 
-DEFAULTS = {'left':220, 'right':245, 'view':'list', 'hide_left':False, 'hide_right':False, 'advance':True,'thumb_size':120}
+DEFAULTS = {'left':220, 'right':320, 'view':'list', 'hide_left':False, 'hide_right':False, 'advance':True,'thumb_size':120}
 _writes = threading.Lock()  # Un único servidor posee el bloqueo de este workspace.
 
 

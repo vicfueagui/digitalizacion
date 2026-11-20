@@ -34,10 +34,12 @@ class Engine:
                 task = self.queue.get()
                 if task is None:
                     break
-                future, actor, function, ticket = task
+                future, actor, function, ticket, recovery = task
                 if not future.set_running_or_notify_cancel():
                     continue
                 try:
+                    if ticket and not recovery and store.rows("SELECT id FROM operaciones_almacen WHERE estado!='Completada' LIMIT 1"):
+                        raise ValueError('Hay una recuperación de almacenamiento pendiente. Reanúdala desde Administración antes de registrar otros cambios.')
                     if ticket:
                         previous = ledger.execute('SELECT estado,respuesta FROM solicitudes WHERE ticket=?', (ticket,)).fetchone()
                         if previous:
@@ -50,6 +52,10 @@ class Engine:
                     store.operador = actor
                     result = function(store)
                     if ticket:
+                        # Solo después de una acción confirmada. GET no escribe
+                        # proyección ni reconstruye duraciones históricas.
+                        from app.workflow_facts import Workflow
+                        Workflow(store).project()
                         with ledger:
                             ledger.execute('UPDATE solicitudes SET estado=?,respuesta=? WHERE ticket=?', ('Completada', json.dumps(result, ensure_ascii=False), ticket))
                     future.set_result(result)
@@ -68,12 +74,12 @@ class Engine:
             if store:
                 store.db.close()
 
-    def call(self, actor, function, ticket=None):
+    def call(self, actor, function, ticket=None, recovery=False):
         if self.closed:
             raise ValueError('El servicio ya está cerrado.')
         future = Future()
         try:
-            self.queue.put_nowait((future, actor, function, ticket))
+            self.queue.put_nowait((future, actor, function, ticket, recovery))
         except queue.Full:
             raise ValueError('El equipo está terminando otras operaciones. Espera antes de volver a intentar.')
         # No abandonar escrituras en segundo plano por un timeout de la interfaz.
@@ -100,11 +106,15 @@ def start(workspace):
     if _engine is not None:
         raise RuntimeError('Servicio ya iniciado')
     _engine = Engine(workspace)
+    from .ocr_service import attach
+    attach(_engine)
     return _engine
 
 
 def stop():
     global _engine
     if _engine:
+        if getattr(_engine, 'ocr', None):
+            _engine.ocr.close()
         _engine.close()
         _engine = None

@@ -38,6 +38,66 @@ def verify_folder(root,expected_hash=None):
     return manifest
 
 
+def referenced_delivery(db, workspace, row):
+    """Resolver ambas generaciones sin alterar el manifiesto histórico.
+
+    Se usa también sobre el snapshot SQLite del respaldo. Las referencias
+    internas deben cubrir TODOS los items; una cobertura parcial es un error.
+    """
+    root = workspace.path(row['ruta'])
+    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    refs = list(db.execute('''SELECT e.ruta_item,e.sha256,e.bytes,c.ruta,c.paginas
+        FROM entrega_contenidos e JOIN contenidos c ON c.sha256=e.sha256 AND c.bytes=e.bytes
+        WHERE e.entrega_id=?''', (row['id'],))) if 'entrega_contenidos' in tables else []
+    if not refs:
+        manifest = verify_folder(root, row['manifest_hash'])
+        sources = {i['ruta']: plain_path(root, i['ruta']) for i in manifest['items']}
+    else:
+        if (root / 'INCOMPLETA.txt').exists():
+            raise ValueError('Entrega interrumpida.')
+        manifest = json.loads(plain_path(root, 'manifest.json').read_text(encoding='utf-8'))
+        if manifest.get('format') != 1 or not manifest.get('items'):
+            raise ValueError('Manifiesto de entrega desconocido o vacío.')
+        if content_hash(manifest['items']) != manifest.get('inventario_hash'):
+            raise ValueError('Inventario hash inconsistente.')
+        checked_files({i['ruta']: i['sha256'] for i in manifest['items']}, lambda n:n.startswith(('PERSONALES/', 'FEDERAL/')))
+        by_route = {r[0]: r for r in refs}
+        if (len(by_route) != len(manifest['items']) or set(by_route) != {i['ruta'] for i in manifest['items']} or
+                len({i['document_asset_id'] for i in manifest['items']}) != len(manifest['items'])):
+            raise ValueError('Referencias incompletas o identidades repetidas en entrega.')
+        extra = {p.relative_to(root).as_posix() for p in root.rglob('*') if p.is_file()} - {'manifest.json'}
+        # Durante la compactación, los TIFF materializados se retiran DESPUÉS
+        # del commit y la verificación. Solo aceptar restos exactos de ese diario.
+        if extra - set(by_route):
+            raise ValueError('Residuos inesperados en la entrega interna por referencia.')
+        for name in extra:
+            ref = by_route[name]
+            route = workspace.relative(plain_path(root, name))
+            mapped = db.execute('''SELECT r.sha256,r.bytes FROM rutas_contenido r
+                JOIN operaciones_almacen o ON o.id=r.operacion_id
+                WHERE r.ruta_anterior=? AND o.tipo='compactacion'
+                AND o.estado IN ('Activada','Verificada','Completada')''', (route,)).fetchone()
+            if not mapped or tuple(mapped) != (ref[1], ref[2]):
+                raise ValueError('Copia adicional sin un mapa de compactación verificado.')
+            from .content_store import verify as verify_content
+            verify_content(plain_path(root, name), ref[1], ref[2], ref[4])
+        from .content_store import verify, content_route, plain_path as plain_content
+        sources = {}
+        for item in manifest['items']:
+            ref = by_route[item['ruta']]
+            if (ref[1], ref[2], ref[4]) != (item['sha256'], item['bytes'], item['paginas']):
+                raise ValueError('La referencia no corresponde al manifiesto histórico.')
+            if ref[3] != content_route(ref[1], ref[2]):
+                raise ValueError('Ruta de contenido no canónica.')
+            plain_content(workspace.root / ref[3])
+            path = workspace.path(ref[3])
+            verify(path, ref[1], ref[2], ref[4])
+            sources[item['ruta']] = path
+    if content_hash(manifest) != row['manifest_hash'] or manifest != json.loads(row['manifest']):
+        raise ValueError('El manifiesto de la entrega fue alterado.')
+    return manifest, sources
+
+
 class Deliveries:
     def __init__(self,store,role='Responsable'):
         self.s=store;self.db=store.db;self.ops=Operations(store,role)
@@ -94,10 +154,10 @@ class Deliveries:
                 if sha256(self.s.workspace.path(version['ruta']))!=measured:raise ValueError('La copia de versión perdió integridad')
                 # La carpeta de trabajo puede ser Entrada; la salida organizada debe concordar.
                 import re
-                if not re.match(re.escape(r['codigo'])+r'(?:[ _(.]|\.)',path.name,re.I):issue('REQUIERE REVISIÓN','nombre','Nombre de trabajo y código no coinciden',ident)
+                if not re.match(re.escape(r['codigo'])+r'(?:[ _(.]|\.)',name,re.I):issue('REQUIERE REVISIÓN','nombre','Nombre de trabajo y código no coinciden',ident)
                 if path.parent.name in ('PERSONALES','FEDERAL') and path.parent.name!=code['carpeta']:issue('REQUIERE REVISIÓN','ubicacion','Carpeta de trabajo distinta del catálogo',ident)
                 item={'document_asset_id':r['documento_id'],'file_version_id':r['version_id'],'archivo_id':ident,'nombre_canonico':name,'nombre_origen':r['nombre_origen'],
-                      'nombre_trabajo':path.name,'codigo':r['codigo'],'carpeta':code['carpeta'],'sha256':measured,'bytes':path.stat().st_size,'paginas':pages,
+                      'nombre_trabajo':name,'codigo':r['codigo'],'carpeta':code['carpeta'],'sha256':measured,'bytes':path.stat().st_size,'paginas':pages,
                       'modalidad':'Individual' if pages==1 else 'Multi','activo':True,'ruta':code['carpeta']+'/'+name}
                 items.append(item);hashes.setdefault(measured,[]).append(ident)
                 if r['nombre_origen'] is None:issue('ADVERTENCIA','origen','Nombre original desconocido en el registro legado',ident)
@@ -135,9 +195,12 @@ class Deliveries:
 
     def validate(self,work,final=False,delivery=None):
         report=self.inventory(work,final);basis=self.basis(work);ident=uuid.uuid4().hex
+        from .workflow_facts import Workflow
+        metadata=Workflow(self.s).snapshot(work)['validation_basis']
         with self.db:
             self.db.execute('UPDATE validaciones SET vigente=0 WHERE trabajo_id=?',(work,))
-            self.db.execute('INSERT INTO validaciones VALUES(?,?,?,?,?,?,?,?,?)',(ident,work,delivery,now(),self.s.operador,report['resultado'],1,basis,js(report)))
+            self.db.execute('''INSERT INTO validaciones(id,trabajo_id,entrega_id,fecha,operador,resultado,vigente,huella_base,informe,huella_metadatos)
+                VALUES(?,?,?,?,?,?,?,?,?,?)''',(ident,work,delivery,now(),self.s.operador,report['resultado'],1,basis,js(report),metadata))
         report['validacion_id']=ident
         return report
 
@@ -145,13 +208,10 @@ class Deliveries:
         rows=self.s.rows('SELECT * FROM validaciones WHERE trabajo_id=? AND vigente=1 ORDER BY rowid DESC LIMIT 1',(work,))
         if not rows:return None
         if rows[0]['huella_base']!=self.basis(work):
-            if self.db.in_transaction:self.db.execute('UPDATE validaciones SET vigente=0 WHERE trabajo_id=?',(work,))
-            else:
-                with self.db:self.db.execute('UPDATE validaciones SET vigente=0 WHERE trabajo_id=?',(work,))
             return None
         return rows[0]
 
-    def prepare(self,work):
+    def prepare(self,work,new_reason=None):
         self.ops.permit('entrega')
         current=self.s.one('trabajos',work)
         if not current['activo'] or current['estado']=='Expediente cerrado':raise ValueError('Reactiva o reabre el ciclo con motivo antes de generar otra entrega.')
@@ -159,6 +219,28 @@ class Deliveries:
         report=self.validate(work)
         if report['resultado'] not in ('OK','OK con advertencias'):raise ValueError('Entrega bloqueada: '+'; '.join(i['mensaje'] for i in report['problemas']))
         w=self.s.one('trabajos',work);ident=uuid.uuid4().hex
+        relevant = dict(items=report['items'], digitalizador=w['digitalizador'],
+                        nombre_completo=Integrations(self.s).context(work)['nombre'],
+                        integraciones=Integrations(self.s).manifest(work),
+                        totales_acumulados=Integrations(self.s).totals(work))
+        previous=self.s.rows("SELECT * FROM entregas WHERE trabajo_id=? AND estado NOT IN ('Preparando','Incompleta') ORDER BY numero DESC LIMIT 1",(work,))
+        if previous and not new_reason:
+            old=self.verify(previous[0]['id'])
+            if all(old.get(key)==value for key,value in relevant.items()):
+                from .workflow_facts import Workflow
+                with self.db:
+                    self.db.execute('UPDATE validaciones SET entrega_id=? WHERE id=?',(previous[0]['id'],report['validacion_id']))
+                    self.db.execute('UPDATE entregas SET huella_metadatos=? WHERE id=?',
+                        (Workflow(self.s).snapshot(work)['inventory_basis'],previous[0]['id']))
+                return previous[0]['id']
+        if new_reason is not None and not str(new_reason).strip():
+            raise ValueError('Explica el motivo de una nueva entrega intencional.')
+        # Preparar todos los binarios antes de activar la instantánea en SQLite.
+        from .content_store import ContentStore
+        blobs=ContentStore(self.s);contents={}
+        for item in report['items']:
+            source=self.s.workspace.path(self.s.rows('SELECT ruta FROM archivos_tiff WHERE id=?',(item['archivo_id'],))[0]['ruta'])
+            contents[item['ruta']]=blobs.prepare(source,item['sha256'],item['bytes'],item['paginas'])
         number=self.db.execute('SELECT COALESCE(MAX(numero),0)+1 FROM entregas WHERE trabajo_id=?',(work,)).fetchone()[0]
         root=self.s.workspace.path('datos/entregas/{}_L{}_C{}_ENTREGA_{:04d}'.format(w['curp'],w['legajo'],work,number))
         basis=self.basis(work)
@@ -166,13 +248,8 @@ class Deliveries:
                                     (ident,work,number,now(),self.s.operador,'Preparando',self.s.workspace.relative(root)))
         try:
             root.mkdir(parents=True,exist_ok=False);marker=root/'INCOMPLETA.txt';marker.write_text('No distribuir: entrega en preparación.',encoding='utf-8')
-            from .coding import CodingService,page_info
+            from .coding import CodingService
             coder=CodingService(self.s)
-            for i in report['items']:
-                target=plain_path(root,i['ruta']);target.parent.mkdir(parents=True,exist_ok=True)
-                source=self.s.workspace.path(self.s.rows('SELECT ruta FROM archivos_tiff WHERE id=?',(i['archivo_id'],))[0]['ruta'])
-                coder.copy_new(source,target)
-                if sha256(target)!=i['sha256'] or target.stat().st_size!=i['bytes'] or len(page_info(target,True))!=i['paginas']:raise ValueError('Falló la verificación de la entrega: '+i['nombre_canonico'])
             inventory_hash=content_hash(report['items'])
             manifest={'format':1,'expediente_id':w['expediente_id'],'curp':w['curp'],'legajo':w['legajo'],'ciclo_id':work,'entrega_id':ident,'numero':number,
                       'fecha':now(),'digitalizador':w['digitalizador'],'generado_por':self.s.operador,'estado':'Publicada para revisión','inventario_hash':inventory_hash,
@@ -181,14 +258,19 @@ class Deliveries:
                       'alcance':'Expediente completo actualizado',
                       'integraciones':Integrations(self.s).manifest(work),
                       'totales_acumulados':Integrations(self.s).totals(work)}
+            if new_reason:manifest['motivo_nueva_entrega']=str(new_reason).strip()
             manifest_hash=content_hash(manifest)
             with (root/'manifest.json').open('x',encoding='utf-8') as out:out.write(canonical_json(manifest))
             if self.basis(work)!=basis:raise ValueError('El inventario cambió durante la exportación. La entrega quedó incompleta.')
             with self.db:
                 for i in report['items']:
+                    blobs.register(contents[i['ruta']])
+                    self.db.execute('INSERT INTO entrega_contenidos(entrega_id,ruta_item,sha256,bytes) VALUES(?,?,?,?)',
+                                    (ident,i['ruta'],i['sha256'],i['bytes']))
                     self.db.execute('INSERT INTO entrega_items(entrega_id,documento_id,version_id,archivo_id,nombre,nombre_origen,codigo,carpeta,sha256,bytes,paginas,modalidad,ruta) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
                         (ident,i['document_asset_id'],i['file_version_id'],i['archivo_id'],i['nombre_canonico'],i['nombre_origen'],i['codigo'],i['carpeta'],i['sha256'],i['bytes'],i['paginas'],i['modalidad'],i['ruta']))
-                self.db.execute("UPDATE entregas SET estado='Publicada',manifest_hash=?,inventario_hash=?,manifest=? WHERE id=?",(manifest_hash,inventory_hash,js(manifest),ident))
+                from .workflow_facts import Workflow
+                self.db.execute("UPDATE entregas SET estado='Publicada',manifest_hash=?,inventario_hash=?,manifest=?,huella_metadatos=? WHERE id=?",(manifest_hash,inventory_hash,js(manifest),Workflow(self.s).snapshot(work)['inventory_basis'],ident))
                 self.db.execute('UPDATE validaciones SET entrega_id=? WHERE id=?',(ident,report['validacion_id']))
                 self.ops.event(work,'Entrega '+str(number),'Snapshot inmutable '+manifest_hash)
             marker.unlink();self.verify(ident)
@@ -211,27 +293,18 @@ class Deliveries:
     def verify(self,ident):
         row=self.get(ident)
         if row['estado'] not in ('Publicada','En revisión','Aprobada','Con observaciones'):raise ValueError('Entrega incompleta o no publicada.')
-        root=self.s.workspace.path(row['ruta'])
-        if (root/'INCOMPLETA.txt').exists():raise ValueError('Entrega interrumpida.')
-        manifest=verify_folder(root,row['manifest_hash'])
-        if content_hash(manifest)!=row['manifest_hash'] or manifest!=json.loads(row['manifest']):raise ValueError('El manifiesto de la entrega fue alterado.')
-        files={i['ruta']:i['sha256'] for i in manifest['items']}
-        checked_files(files,lambda n:n.startswith(('PERSONALES/','FEDERAL/')))
-        actual={p.relative_to(root).as_posix() for p in root.rglob('*') if p.is_file()}
-        if actual!=set(files)|{'manifest.json'}:raise ValueError('La carpeta no coincide exactamente con el manifiesto.')
-        for i in manifest['items']:
-            p=plain_path(root,i['ruta'])
-            if sha256(p)!=i['sha256'] or p.stat().st_size!=i['bytes']:raise ValueError('TIFF exportado alterado: '+i['nombre_canonico'])
-        return manifest
+        return referenced_delivery(self.db,self.s.workspace,row)[0]
 
     def export_copy(self,ident,destination):
         self.ops.permit('entrega');manifest=self.verify(ident);row=self.get(ident)
         source=self.s.workspace.path(row['ruta']);target=Path(destination).resolve()
+        _,sources=referenced_delivery(self.db,self.s.workspace,row)
         if source==target or source in target.parents:raise ValueError('Exporta a una carpeta nueva fuera de la entrega original.')
         target.mkdir(parents=True,exist_ok=False);marker=target/'INCOMPLETA.txt';marker.write_text('Copia de entrega en curso; no distribuir.',encoding='utf-8')
         for name in ['manifest.json']+[i['ruta'] for i in manifest['items']]:
             out=plain_path(target,name);out.parent.mkdir(parents=True,exist_ok=True)
-            with plain_path(source,name).open('rb') as inp,out.open('xb') as dest:
+            origin=plain_path(source,name) if name=='manifest.json' else sources[name]
+            with origin.open('rb') as inp,out.open('xb') as dest:
                 shutil.copyfileobj(inp,dest,1024*1024);dest.flush();os.fsync(dest.fileno())
         self.verify(ident)
         marker.unlink()

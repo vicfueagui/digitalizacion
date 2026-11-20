@@ -2,11 +2,34 @@
 import hashlib
 import json
 import shutil
+import os
 import sqlite3
 import uuid
 from pathlib import Path, PureWindowsPath
 from .workspace import Workspace
-from .manifests import checked_files, plain_path
+from .manifests import checked_files, plain_path, walk_plain
+
+
+def copy_preserving(source, destination):
+    """Copia exclusiva por bloques, sin sobrescribir destinos existentes.
+
+    El llamador valida rutas y coteja SHA-256. Se preservan metadatos sin usar
+    CopyFile2; ningún destino existente se sobrescribe durante la recuperación.
+    """
+    source, destination = Path(source), Path(destination)
+    check_destination_path(destination)
+    with source.open('rb') as incoming, destination.open('xb') as outgoing:
+        shutil.copyfileobj(incoming, outgoing, 1024 * 1024)
+        outgoing.flush()
+        os.fsync(outgoing.fileno())
+    shutil.copystat(str(source), str(destination))
+    return destination
+
+
+def check_destination_path(path):
+    # Política portable y conservadora: no exige habilitar rutas largas en Windows.
+    if os.name == 'nt' and len(str(Path(path).absolute())) >= 240:
+        raise ValueError('La ruta del respaldo o restauración es demasiado larga para esta instalación de Windows. Usa una carpeta de destino más corta; no se omiten archivos ni se sobrescribe el origen.')
 
 
 def sha256(path):
@@ -96,21 +119,21 @@ def inventory_files(database, workspace, normalize=False):
                         obj[key] = _normalize_operation_path(workspace, obj[key])
                 db.execute('UPDATE operaciones_tiff SET detalle=? WHERE id=?',(json.dumps(obj,ensure_ascii=False),ident))
         if 'entregas' in tables:
-            from .delivery import content_hash
+            from .delivery import referenced_delivery
             for ident,name,state,expected,stored in db.execute('SELECT id,ruta,estado,manifest_hash,manifest FROM entregas').fetchall():
                 folder=workspace.path(name)
                 if normalize:db.execute('UPDATE entregas SET ruta=? WHERE id=?',(workspace.relative(folder),ident))
                 if state in ('Preparando','Incompleta'):continue
-                if (folder/'INCOMPLETA.txt').exists():raise ValueError('Entrega publicada con marca incompleta: '+ident)
-                manifest=json.loads(plain_path(folder,'manifest.json').read_text(encoding='utf-8'))
-                if content_hash(manifest)!=expected or manifest!=json.loads(stored):raise ValueError('Manifest de entrega alterado: '+ident)
+                manifest,sources=referenced_delivery(db,workspace,dict(id=ident,ruta=name,manifest_hash=expected,manifest=stored))
                 references.add(workspace.relative(folder/'manifest.json'))
-                entries=checked_files({i['ruta']:i['sha256'] for i in manifest['items']},lambda n:n.startswith(('PERSONALES/','FEDERAL/')))
-                if {p.relative_to(folder).as_posix() for p in folder.rglob('*') if p.is_file()} != set(entries)|{'manifest.json'}:
-                    raise ValueError('Residuos o archivos faltantes en entrega: '+ident)
-                for name,expected in entries.items():
-                    path=plain_path(folder,name);references.add(workspace.relative(path))
-                    if not path.is_file() or sha256(path)!=expected:raise ValueError('Archivo de entrega faltante/alterado: '+name)
+                references.update(workspace.relative(path) for path in sources.values())
+        if 'contenidos' in tables:
+            from .content_store import content_route, verify, plain_path as plain_content
+            for sha,size,route,pages in db.execute('SELECT sha256,bytes,ruta,paginas FROM contenidos'):
+                if route!=content_route(sha,size):raise ValueError('Ruta de contenido no canónica en respaldo.')
+                plain_content(workspace.root/route)
+                path=workspace.path(route);verify(path,sha,size,pages)
+                references.add(workspace.relative(path))
         db.commit()
     finally:
         db.close()
@@ -126,6 +149,16 @@ def create_backup(store, destination=None):
         source = store.workspace.path(name)
         if target == source or source in target.parents:
             raise ValueError('El respaldo no puede quedar dentro de datos ni reportes.')
+    check_destination_path(target / 'datos' / 'digitalizacion.sqlite3')
+    for name in ('datos', 'reportes'):
+        source = plain_path(store.workspace.root, name)
+        if source.exists():
+            for path in walk_plain(source):
+                if path == store.path or path.suffix in ('.sqlite3', '.sqlite', '.db') or path.name.endswith(('-wal', '-shm', '-journal')):
+                    continue
+                path = plain_path(store.workspace.root, path.relative_to(store.workspace.root).as_posix())
+                if path.is_file():
+                    check_destination_path(target / path.relative_to(store.workspace.root))
     target.mkdir(parents=True, exist_ok=False)
     try:
         database = target / 'datos' / 'digitalizacion.sqlite3'
@@ -133,7 +166,7 @@ def create_backup(store, destination=None):
         inventory_files(database, store.workspace, normalize=True)
         marker = store.workspace.path('DEMO.json')
         if marker.is_file():
-            shutil.copy2(str(marker), str(target / 'DEMO.json'))
+            copy_preserving(marker, target / 'DEMO.json')
         for name in ('datos', 'reportes'):
             source = plain_path(store.workspace.root, name)
             if not source.exists():
@@ -150,7 +183,7 @@ def create_backup(store, destination=None):
                 rel = path.relative_to(store.workspace.root)
                 out = target / rel
                 out.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(str(path), str(out))
+                copy_preserving(path, out)
                 if sha256(path) != sha256(out):
                     raise ValueError('Un archivo cambió durante el respaldo: ' + str(rel))
         files = {p.relative_to(target).as_posix(): sha256(p) for p in target.rglob('*') if p.is_file()}
@@ -189,6 +222,8 @@ def restore_backup(source, destination):
     source = Path(source).resolve()
     manifest = verify_backup(source)
     ws = Workspace(destination)
+    for name in manifest['files']:
+        check_destination_path(ws.root / name)
     # mkdir exclusivo: nunca restaurar sobre una operación activa o sobre otra copia.
     ws.root.mkdir(parents=True, exist_ok=False)
     incomplete = ws.root / '.restauracion_incompleta'
@@ -196,7 +231,7 @@ def restore_backup(source, destination):
     for name in manifest['files']:
         out = plain_path(ws.root, name)
         out.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(str(plain_path(source, name)), str(out))
+        copy_preserving(plain_path(source, name), out)
         if sha256(out) != manifest['files'][name]:
             raise ValueError('Falló la verificación al restaurar: ' + name)
     check_database(ws.database)

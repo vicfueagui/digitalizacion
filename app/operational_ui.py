@@ -210,7 +210,11 @@ class OperationalUI:
         groups={a['archivo_id']:group['etiqueta'] for group in manifest.get('integraciones',[]) for a in group['archivos']}
         table=Table(win,['id','nombre_canonico','integracion','codigo','carpeta','paginas','document_asset_id','file_version_id']);bar=self.bar(win)
         items={i['archivo_id']:i for i in manifest['items']}
-        def view():d.verify(delivery);SnapshotViewer(win,root/items[table.selected()]['ruta'])
+        def view():
+            from .delivery import referenced_delivery
+            d.verify(delivery)
+            _,sources=referenced_delivery(self.store.db,self.store.workspace,d.get(delivery))
+            SnapshotViewer(win,sources[items[table.selected()]['ruta']])
         self.button(bar,'Ver TIFF de esta entrega',view);table.pack(fill='both',expand=True);table.fill([dict(i,id=i['archivo_id'],integracion=groups.get(i['archivo_id'],'Histórica sin desglose')) for i in manifest['items']])
         table.tree.bind('<Double-1>',lambda e:self.safe(view));return win
 
@@ -220,4 +224,6 @@ class OperationalUI:
         item=next((i for i in manifest['items'] if i['file_version_id']==row['version_id']),None)
         if not item:return self.text_view('Observación de expediente',row,parent)
         root=self.store.workspace.path(d.get(row['entrega_detectada'])['ruta'])
-        return SnapshotViewer(parent or self,root/item['ruta'],row['pagina'] or 1)
+        from .delivery import referenced_delivery
+        _,sources=referenced_delivery(self.store.db,self.store.workspace,d.get(row['entrega_detectada']))
+        return SnapshotViewer(parent or self,sources[item['ruta']],row['pagina'] or 1)

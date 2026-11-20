@@ -11,6 +11,7 @@ from django.http import JsonResponse
 from django.views.decorators.http import require_POST
 from app.coding import CodingService,page_info,digest
 from app.integrations import Integrations
+from app.import_policy import preview as import_preview,scope_state,validate_name
 from .views import call,authorize
 from .desk_views import payload
 
@@ -55,13 +56,9 @@ def stage(request,work):
             entries.append(dict(name=name,relative=str(index)+'/'+name,pages=pages,sha=sha,bytes=dest.stat().st_size,error=error,modified=stamp))
         def check(store):
             coder=CodingService(store);coder.active_work(work)
-            hashes={r['hash_original'] for r in store.rows('SELECT hash_original FROM archivos_tiff WHERE trabajo_id=?',(work,))}
-            for entry in entries:
-                entry['duplicate']=bool(entry['sha'] and entry['sha'] in hashes)
-                if entry['sha']:hashes.add(entry['sha'])
-            return Integrations(store).current(work)['id']
-        integration=call(request,check)
-        record=dict(user=request.user.pk,work=work,integration=integration,entries=entries,state='prepared')
+            return import_preview(coder,work,entries)
+        plan=call(request,check);entries=plan['entries'];integration=plan['integration']
+        record=dict(user=request.user.pk,work=work,integration=integration,basis=plan['basis'],entries=entries,state='prepared')
         (folder/'manifest.json').write_text(json.dumps(record,ensure_ascii=False),encoding='utf8')
         token=signing.dumps([request.user.pk,work,folder.name],salt='import-preview')
         return JsonResponse(dict(token=token,entries=[{k:v for k,v in e.items() if k not in ('relative','sha')} for e in entries],integration=integration))
@@ -85,21 +82,52 @@ def confirm(request,work):
             if Integrations(store).current(work)['id']!=record['integration']:raise ValueError('La integración cambió. Prepara otro lote.')
             if any(e['error'] for e in record['entries']):raise ValueError('Hay TIFF ilegibles. Corrige el lote antes de importar.')
             coder=CodingService(store);results=[];done=[];pending=[]
+            if scope_state(coder,work)[2]!=record['basis']:raise ValueError('El inventario cambió desde la vista previa. Revisa un lote nuevo antes de confirmar.')
             entries=record['entries']
+            choices=values.get('choices',{})
+            if not isinstance(choices,dict):raise ValueError('Decisiones de importación inválidas.')
+            selected=[]
             # Comprobar todas las copias temporales antes de importar la primera.
-            for e in entries:
+            for index,e in enumerate(entries):
                 path=folder/e['relative']
                 if digest(path)!=e['sha'] or len(page_info(path,True))!=e['pages']:raise ValueError('El lote cambió. Prepara otra vista previa.')
-            for index,e in enumerate(entries):
+                choice=choices.get(str(index),{})
+                if not isinstance(choice,dict):raise ValueError('Decisión inválida.')
+                action=choice.get('action',e['action'])
+                if action=='skip':selected.append(dict(e,skip=True));continue
+                if e['action']=='review':raise ValueError('Una versión editada requiere Conciliar o la decisión expresa de omitir.')
+                name=validate_name(choice.get('name',e['name']))
+                selected.append(dict(e,name=name,skip=False,recover_id=choice.get('id')))
+            # Recalcular conflictos para TODO el lote antes de efectuar la primera escritura.
+            check=import_preview(coder,work,[e for e in selected if not e['skip']])
+            checked=iter(check['entries']);reserved=set()
+            for e in selected:
+                if e['skip']:continue
+                fresh=next(checked)
+                if fresh['action'] in ('invalid','conflict','review'):raise ValueError(fresh['message'])
+                e['action']=fresh['action']
+                if e['action']=='recover':
+                    if type(e['recover_id']) is not int or e['recover_id'] not in [m['id'] for m in fresh['matches']]:
+                        raise ValueError('Elige expresamente el registro retirado y la versión que se recuperará.')
+                    # Verificar el nombre de recuperación también contra todos los activos.
+                    from app.import_policy import visible_name
+                    active={visible_name(r).casefold() for r in coder.files(work)}
+                    if e['name'].casefold() in active:raise ValueError('Nombre de recuperación ocupado; elige otro.')
+                if e['action'] in ('import','recover'):
+                    if e['name'].casefold() in reserved:raise ValueError('Dos resultados usan el mismo nombre.')
+                    reserved.add(e['name'].casefold())
+            for index,e in enumerate(selected):
+                if e['skip'] or e['action'] in ('omit','omit_batch'):
+                    results.append(dict(importados=0,duplicados=1,recuperados=0,errores=[]));done.append(e['name']);continue
                 def metadata(ident):
                     # No se dispone de la fecha de creación original de Windows.
                     store.db.execute('UPDATE archivos_tiff SET fecha_origen=?,creacion_origen=0 WHERE id=?',(e['modified'] or 0,ident))
-                result=coder.import_files(work,[folder/e['relative']],on_import=metadata)
+                result=coder.import_files(work,[folder/e['relative']],on_import=metadata,names=[e['name']],recover_ids=[e['recover_id']] if e.get('recover_id') else ())
                 results.append(result)
                 if result['errores']:pending=[x['name'] for x in entries[index:]];break
                 done.append(e['name'])
             if not pending:clear_staged(folder,entries)
-            return dict(message='Importación: {} nuevos; {} duplicados omitidos; {} pendientes.'.format(sum(r['importados'] for r in results),sum(r['duplicados'] for r in results),len(pending)),
+            return dict(message='Importación: {} nuevos; {} recuperados; {} omitidos; {} pendientes.'.format(sum(r['importados'] for r in results),sum(r.get('recuperados',0) for r in results),sum(r['duplicados'] for r in results),len(pending)),
                         completed=done,pending=pending,warning=bool(pending))
         result=call(request,execute,token)
         return JsonResponse(dict(result=result,state=payload(request,work)))

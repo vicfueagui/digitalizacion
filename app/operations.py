@@ -16,6 +16,30 @@ class Operations:
         allowed=ROLES[self.role]
         if allowed is not None and action not in allowed:raise ValueError('El rol no permite esta acción: '+action)
 
+    def resolve_incident(self, work, incident, reason, confirmed=False):
+        """Resolver una incidencia del ciclo sin alterar su problema ni evidencia previa."""
+        self.permit('corregir')
+        if not confirmed or not str(reason).strip():
+            raise ValueError('Confirma la solución de la incidencia y describe la comprobación realizada.')
+        incident = integer(incident, 1)
+        before = self.s.one('incidencias', incident)
+        target = self.s.one('trabajos', work)
+        if before['trabajo_id'] != work:
+            raise ValueError('Incidencia de otro expediente.')
+        if not target['activo'] or target['estado'] == STATES[-1]:
+            raise ValueError('Reabre el expediente con motivo antes de resolver incidencias.')
+        if before['estado'] != 'Abierta':
+            raise ValueError('La incidencia ya fue atendida. Actualiza el expediente para consultar su resultado.')
+        with self.db:
+            changed = self.db.execute("UPDATE incidencias SET accion=?,estado='Resuelta',resuelto=? WHERE id=? AND trabajo_id=? AND estado='Abierta'",
+                                      (reason.strip(), now(), incident, work))
+            if changed.rowcount != 1:
+                raise ValueError('La incidencia cambió; actualiza el expediente.')
+            self.s.audit('incidencias', incident, 'resolver', before, self.s.one('incidencias', incident), reason.strip())
+            self.db.execute('UPDATE validaciones SET vigente=0 WHERE trabajo_id=?', (work,))
+            self.event(work, 'Incidencia resuelta ' + str(incident), reason.strip())
+        return incident
+
     def event(self,work,action,reason,item=None):
         if not reason.strip():raise ValueError('Indica motivo o evidencia.')
         w=self.s.one('trabajos',work) if work else None

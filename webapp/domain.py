@@ -13,17 +13,21 @@ from app.dashboard import Dashboard, STAGES
 from app.analytics import Cube
 from app.batch_tiff import BatchTiff
 from app.reception import Reception
+from app.import_policy import visible_name
+from app.workflow_facts import Workflow
+from app.workflow import COLUMNS
 
 
 PERMISSIONS = {
     'folio': 'recepcion', 'expected': 'recepcion', 'receipt': 'recepcion', 'accept': 'recepcion', 'difference': 'recepcion',
     'legajos': 'recepcion', 'import_list': 'recepcion', 'assign': 'asignacion', 'integration': 'asignacion',
-    'count': 'proceso', 'confirm_count': 'proceso', 'edit_count': 'proceso', 'state': 'proceso',
+    'count': 'proceso', 'confirm_count': 'proceso', 'edit_count': 'proceso',
+    'confirm_scan': 'proceso', 'reopen_scan': 'proceso', 'reopen': 'administrar', 'finish_review': 'revision',
     'card': 'tarjeta', 'custody': 'custodia', 'upload': 'proceso', 'code': 'proceso', 'edit': 'proceso',
     'rename': 'proceso', 'original': 'corregir', 'batch': 'corregir', 'batch_code': 'proceso', 'recover': 'corregir',
     'correction': 'corregir', 'replace': 'corregir', 'resolve_correction': 'corregir',
     'deliver': 'entrega', 'validate': 'entrega', 'begin_review': 'revision', 'approve': 'aprobar',
-    'observe': 'observar', 'respond': 'corregir', 'incident': 'proceso', 'catalog': 'administrar',
+    'observe': 'observar', 'respond': 'corregir', 'incident': 'proceso', 'resolve_incident': 'corregir', 'catalog': 'administrar',
     'directory': 'administrar', 'backup': 'administrar', 'export_delivery': 'entrega',
     'pages': 'corregir', 'edit_pending': 'proceso', 'revision': 'corregir',
 }
@@ -31,7 +35,14 @@ PERMISSIONS = {
 
 def listing(store, filters):
     works = store.works(texto=filters.get('q', ''), folio=filters.get('folio', ''),
-                        digitalizador=filters.get('digitalizador', ''), estado=filters.get('estado', ''), partial=True)
+                        digitalizador=filters.get('digitalizador', ''), partial=True)
+    stages = Workflow(store).snapshots([w['id'] for w in works])
+    for work in works:
+        work['workflow'] = stages[work['id']]
+        work['estado'] = work['workflow']['state']
+        work['next_url'] = stage_url(work['id'], work['workflow'])
+    if filters.get('estado'):
+        works = [w for w in works if w['estado'] == filters['estado']]
     if filters.get('prioridad'):
         works = [w for w in works if w['prioridad'] == filters['prioridad']]
     today = dt.date.today().isoformat()
@@ -46,6 +57,7 @@ def listing(store, filters):
 
 
 def next_action(w):
+    if w.get('workflow'): return w['workflow']['explanation']
     if w.get('recepcion') != 'Aceptado': return 'Cotejar y aceptar recepción'
     if w.get('bloqueo'): return 'Atender bloqueo registrado'
     if not w.get('digitalizador'): return 'Asignar digitalizador'
@@ -67,12 +79,28 @@ def overview(store, filters):
 
 def board(store, filters):
     rows = listing(store, filters)
-    buckets = [STATES[:1], STATES[1:7], STATES[7:8], STATES[8:10], STATES[10:]]
-    return [{'title': name, 'items': [w for w in rows if w['estado'] in states]} for name, states in zip(KANBAN, buckets)]
+    return [{'title': name, 'index': index, 'items': [w for w in rows if w['workflow']['column'] == index]}
+            for index,name in enumerate(COLUMNS)]
+
+
+def stage_url(work, stage):
+    base = '/expedientes/{}/'.format(work)
+    action = stage['action']
+    if action == 'accept': return '/folios/'
+    if action == 'count': return base + 'conteo/'
+    if action in ('upload','code'): return base + 'codificacion/'
+    if action == 'resolve': return base + '#pendientes'
+    if action == 'consult': return base
+    url = base + 'accion/' + action + '/'
+    if stage.get('delivery') and action in ('begin_review','finish_review','approve'):
+        url += '?entrega=' + stage['delivery']
+    return url
 
 
 def detail(store, work):
     w = store.one('trabajos', work)
+    stage = Workflow(store).snapshot(work)
+    w['estado'] = stage['state']
     people = store.rows('SELECT nombre FROM personas WHERE curp=?', (w['curp'],))
     w['nombre'] = people[0]['nombre'] if people else 'Nombre no registrado'
     service = Integrations(store)
@@ -80,8 +108,8 @@ def detail(store, work):
     coder = CodingService(store)
     files = store.rows('SELECT * FROM archivos_tiff WHERE trabajo_id=? ORDER BY activo DESC,id', (work,))
     for row in files:
-        row['nombre'] = Path(row['ruta']).name
-    return dict(work=w, context=service.context(work), current=current, integrations=service.list(work), totals=service.totals(work),
+        row['nombre'] = visible_name(row)
+    return dict(work=w, workflow=stage, next_url=stage_url(work,stage), context=service.context(work), current=current, integrations=service.list(work), totals=service.totals(work),
                 files=files, catalog=coder.catalog(), counts=store.rows('SELECT * FROM conteos WHERE integracion_id=? ORDER BY id', (current['id'],)),
                 folios=store.rows('SELECT * FROM folios WHERE activo=1 ORDER BY id DESC'),
                 deliveries=store.rows('SELECT * FROM entregas WHERE trabajo_id=? ORDER BY numero DESC', (work,)),
@@ -93,15 +121,15 @@ def detail(store, work):
 
 
 def image(store, work, file_id, page):
+    from .desk import display_image
     coder = CodingService(store)
     row = coder.file(file_id)
     if row['trabajo_id'] != work: raise ValueError('Archivo de otro expediente.')
     if not 0 <= page < row['paginas']: raise ValueError('Página fuera del documento.')
     frame = render_page(coder.path(row['ruta']), page)
     try:
-        frame.thumbnail((1800, 1800))
         out = io.BytesIO()
-        with frame.convert('RGB') as rgb:
+        with display_image(frame,(1800,1800)) as rgb:
             rgb.save(out, format='PNG')
         return out.getvalue()
     finally:
@@ -121,11 +149,13 @@ def act(store, role, action, work, data, uploads=()):
     # Verificar siempre pertenencia al expediente, incluso con POST manipulado.
     if work:
         store.one('trabajos', work)
+        if data.get('_fingerprint'):
+            Workflow(store).check_fingerprint(work,data['_fingerprint'])
     if action in ('count','edit_count','confirm_count') and Integrations(store).current(work)['fisicos'] is not None:
         raise ValueError('El conteo está confirmado. Abre Conteo rápido y usa Reabrir con motivo.')
     if action in ('code', 'edit', 'rename', 'original', 'correction','edit_pending','revision'):
         if coder.file(ident('archivo'))['trabajo_id'] != work: raise ValueError('TIFF de otro expediente.')
-    if action in ('begin_review', 'approve', 'export_delivery'):
+    if action in ('begin_review', 'finish_review', 'approve', 'export_delivery'):
         if Deliveries(store).get(data.get('entrega', ''))['trabajo_id'] != work: raise ValueError('Entrega de otro expediente.')
     if action == 'folio': result['folio'] = store.save_folio(data.get('numero', ''), data.get('fecha', ''), data.get('responsable', ''), motivo=reason)
     elif action == 'expected': ops.expect(ident('folio'), data.get('curp', ''), data.get('legajo', ''), data.get('ubicacion', ''), data.get('nombre', ''))
@@ -145,7 +175,9 @@ def act(store, role, action, work, data, uploads=()):
         rows = store.rows('SELECT trabajo_id FROM conteos WHERE id=?', (ident('bloque'),))
         if not rows or rows[0]['trabajo_id'] != work: raise ValueError('Bloque ajeno al expediente.')
         store.edit_count(ident('bloque'), data.get('cantidad'), reason, data.get('anular') == 'on')
-    elif action == 'state': store.change_state(work, data.get('estado', ''), reason)
+    elif action == 'confirm_scan': Workflow(store).confirm_scan(work,reason,data.get('confirmado')=='on')
+    elif action == 'reopen': Workflow(store).reopen(work,reason,data.get('confirmado')=='on')
+    elif action == 'reopen_scan': Workflow(store).reopen_scan(work,reason,data.get('confirmado')=='on')
     elif action == 'card': ops.card_metadata(work, data.get('notas', ''), data.get('prioridad', 'Normal'), data.get('etiqueta', ''), data.get('bloqueo', ''), data.get('fecha') or None)
     elif action == 'custody': ops.custody(Integrations(store).current(work)['prestamo_item_id'], data.get('custodia'), reason, data.get('recibe', ''))
     elif action == 'upload':
@@ -199,11 +231,26 @@ def act(store, role, action, work, data, uploads=()):
         result['message'] = report['resultado'] + ': ' + '; '.join(x['mensaje'] for x in report['problemas'])
     elif action == 'deliver':
         if data.get('confirmado') != 'on': raise ValueError('Confirma que la entrega será el expediente completo actualizado.')
+        if not Workflow(store).snapshot(work)['facts']['scan_confirmed']:
+            raise ValueError('Falta confirmar el escaneo completo. Abre Confirmar escaneo en el seguimiento del expediente; Organizar / entregar no realiza ese cotejo físico.')
+        previous = store.rows("SELECT id FROM entregas WHERE trabajo_id=? AND estado NOT IN ('Preparando','Incompleta') ORDER BY numero DESC LIMIT 1", (work,))
         result['delivery'] = Deliveries(store, role).prepare(work)
-        result['message'] = 'Nueva entrega completa generada. Las anteriores se conservan. Falta revisión y aprobación.'
-    elif action == 'begin_review': Reviews(store, role).begin(data['entrega'])
+        result['reused'] = bool(previous and previous[0]['id'] == result['delivery'])
+        number = Deliveries(store, role).get(result['delivery'])['numero']
+        result['message'] = ('Se reutilizó la entrega {}: el expediente no cambió y no se creó otra entrega. Continúa con sus pendientes de revisión.' if result['reused'] else
+                             'Se creó la entrega {} del expediente completo actualizado. Las anteriores se conservan; falta revisión y aprobación.').format(number)
+    elif action == 'begin_review':
+        stage=Workflow(store).snapshot(work)
+        if not stage['facts']['scan_confirmed'] or not stage['facts']['delivery_current'] or stage['facts']['closed']:
+            raise ValueError('Confirma el escaneo y organiza la entrega vigente del expediente abierto antes de revisarla.')
+        if stage['delivery']!=data['entrega']:raise ValueError('Selecciona la entrega vigente.')
+        Reviews(store, role).begin(data['entrega'])
+    elif action == 'finish_review': Reviews(store,role).finish(data['entrega'],reason,data.get('confirmado')=='on')
     elif action == 'approve':
         if data.get('confirmado') != 'on': raise ValueError('Confirma el cotejo de la entrega exacta antes de aprobar.')
+        stage=Workflow(store).snapshot(work)
+        if stage['action']!='approve' or stage['delivery']!=data['entrega']:
+            raise ValueError('Primero termina la revisión de la entrega vigente y atiende sus pendientes.')
         Reviews(store, role).approve(data['entrega'], reason)
     elif action == 'observe':
         sessions = store.rows('SELECT e.trabajo_id FROM sesiones_revision s JOIN entregas e ON e.id=s.entrega_id WHERE s.id=?', (data.get('sesion'),))
@@ -214,6 +261,9 @@ def act(store, role, action, work, data, uploads=()):
         if not rows or rows[0]['trabajo_id'] != work: raise ValueError('Observación de otro expediente.')
         Reviews(store, role).update_observation(ident('observacion'), data.get('estado'), reason, data.get('entrega') or None)
     elif action == 'incident': store.save_incident(work, None, data.get('documento', ''), reason)
+    elif action == 'resolve_incident':
+        result['incident'] = ops.resolve_incident(work, ident('incidencia'), reason, data.get('confirmado') == 'on')
+        result['message'] = 'Incidencia resuelta con evidencia. Se conserva su historial; revisa los demás pendientes del expediente.'
     elif action == 'catalog': store.save_catalog('documento', data.get('codigo', ''), data.get('carpeta', ''), data.get('titulo', ''), motivo=reason)
     elif action == 'directory':
         from app.directory import Directory
@@ -221,15 +271,12 @@ def act(store, role, action, work, data, uploads=()):
     elif action == 'backup':
         from .backup import create_web_backup, verify_web_backup
         import uuid
-        dest = store.workspace.backups / ('web-' + uuid.uuid4().hex)
+        dest = store.workspace.backups / ('web-' + uuid.uuid4().hex[:12])
         create_web_backup(store, dest)
         verify_web_backup(dest)
         result['message'] = 'Respaldo privado verificado: expedientes, TIFF, entregas, usuarios, permisos y solicitudes. Conserva también la base de origen y las versiones del código. Ubicación: respaldos del workspace.'
     elif action == 'export_delivery':
-        import uuid
-        dest = store.workspace.reports / ('entrega-' + uuid.uuid4().hex)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        Deliveries(store, role).export_copy(data['entrega'], dest)
-        result['message'] = 'Copia de entrega verificada en reportes del workspace, en una carpeta nueva.'
+        raise ValueError('Abre Exportar copia y elige una carpeta de destino en el navegador.')
     else: raise ValueError('Esta acción todavía no está habilitada.')
+    if work: Workflow(store).project([work],reason)
     return result

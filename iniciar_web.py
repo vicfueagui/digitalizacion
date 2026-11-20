@@ -83,7 +83,9 @@ def main():
         if Path(args.workspace).exists(): raise ValueError('La nueva demostración requiere una carpeta inexistente.')
         from app.demo import create_demo
         create_demo(args.workspace)
+    print('Verificando la instalación. Espera sin abrir otra ventana…', flush=True)
     root = checked_workspace(args.workspace, operational=args.operacion)
+    print('Preparando el acceso y la cuenta existente…', flush=True)
     configure(root, operational=args.operacion)
     from django.contrib.auth.models import User, Group
     from app.operations import ROLES
@@ -103,6 +105,7 @@ def main():
             created.groups.add(Group.objects.get(name=name))
     from webapp.engine import start, stop
     from waitress import create_server
+    print('Abriendo el espacio de trabajo…', flush=True)
     start(root)
     server = None
     try:
@@ -124,5 +127,7 @@ if __name__ == '__main__':
     try: main()
     except KeyboardInterrupt: print('Servicio cerrado.')
     except Exception as error:
-        print('No se inició: ' + str(error))
+        detail = str(error).strip() or type(error).__name__
+        print('No se inició: ' + detail, flush=True)
+        print('Conserva este mensaje para revisar el arranque; no reinstales ni restaures una copia antigua.', flush=True)
         sys.exit(1)

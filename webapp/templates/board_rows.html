@@ -1,1 +1,11 @@
-<div class="kanban">{% for column in columns %}<section class="kanban-column"><div class="kanban-title"><h2>{{ column.title }}</h2><span>{{ column.items|length }}</span></div>{% for w in column.items %}<a class="work-card" href="/expedientes/{{ w.id }}/"><div class="spread"><small>{{ w.folio_integracion }}</small><span class="priority">{{ w.prioridad }}</span></div><h3>{{ w.nombre|default:'Nombre no registrado' }}</h3><div class="mono small">{{ w.curp }}</div><div class="small muted">Legajo {{ w.legajo }} · Integración {{ w.integracion }}</div><p>{{ w.siguiente }}</p><div class="card-foot"><span>{{ w.total_tiff }} TIFF · {{ w.total_paginas }} págs.</span><span>{{ w.digitalizador|default:'Sin asignar' }}</span></div>{% if w.atrasado %}<div class="text-danger small mt-2">Fecha objetivo vencida: {{ w.fecha_objetivo }}</div>{% endif %}</a>{% empty %}<div class="empty small">Sin expedientes en esta etapa.</div>{% endfor %}</section>{% endfor %}</div>
+<div class="kanban">{% for column in columns %}
+<section class="kanban-column" data-column="{{ column.index }}" aria-label="{{ column.title }}">
+<div class="kanban-title"><h2>{{ column.title }}</h2><span>{{ column.items|length }}</span></div>
+{% for w in column.items %}<article class="work-card" data-work="{{ w.id }}" data-token="{{ w.move_token }}" data-state="{{ w.workflow.column }}">
+<div class="spread"><small>{{ w.folio_integracion }}</small><span class="priority">{{ w.prioridad }}</span></div>
+<h3><a href="/expedientes/{{ w.id }}/">{{ w.nombre|default:'Nombre no registrado' }}</a></h3><div><span class="identity-curp">{{ w.curp }}</span></div>
+<div class="small muted">Legajo {{ w.legajo }} · Integración {{ w.integracion }}</div><strong class="small">{{ w.estado }}</strong><p>{{ w.siguiente }}</p>
+<div class="card-foot"><span>{{ w.total_tiff }} TIFF · {{ w.total_paginas }} págs.</span><span>{{ w.digitalizador|default:'Sin asignar' }}</span></div>
+{% if w.atrasado %}<div class="text-danger small mt-2">Fecha objetivo vencida: {{ w.fecha_objetivo }}</div>{% endif %}
+<div class="board-card-actions"><a href="/expedientes/{{ w.id }}/">Abrir expediente</a><button type="button" class="btn btn-sm btn-light" draggable="true" data-move aria-label="Mover expediente de {{ w.nombre }}">Mover ↔</button></div></article>
+{% empty %}<div class="empty small">Sin expedientes en esta etapa.</div>{% endfor %}</section>{% endfor %}</div>

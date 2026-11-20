@@ -34,8 +34,13 @@ def change(store, role, work, action, data, fingerprint):
         if data.get('confirmado') != 'on': raise ValueError('Confirma la reapertura del conteo.')
         if not state['confirmed'] and state['work']['estado'] in STATES[:2]:
             raise ValueError('El conteo ya está abierto.')
+        from app.workflow_facts import Workflow
+        if Workflow(store).snapshot(work)['facts']['closed']:
+            Operations(store,role).permit('administrar')
         if state['work']['estado'] != STATES[1]: store.change_state(work, STATES[1], reason)
         with store.db:
+            Workflow(store).record(work,'escaneo_reabierto','',reason)
+            Workflow(store).record(work,'reapertura',state['fingerprint'],reason)
             store.dirty_count(work)
             store.audit('integraciones', state['current']['id'], 'reabrir conteo', state['current'],
                         Integrations(store).current(work), reason)
@@ -50,4 +55,6 @@ def change(store, role, work, action, data, fingerprint):
         if data.get('confirmado') != 'on': raise ValueError('Confirma el total físico mostrado.')
         store.confirm_count(work)
     else: raise ValueError('Acción de conteo desconocida.')
+    from app.workflow_facts import Workflow
+    Workflow(store).project([work],reason)
     return {'message':'Conteo registrado.', 'work':work}

@@ -42,20 +42,6 @@ def imported(service,ident,source):
     s.db.execute('UPDATE archivos_tiff SET documento_id=?,version_id=?,nombre_origen=? WHERE id=?',(document,version,source.name,ident))
 
 
-def changed(service,ident,old,revision,action):
-    row=service.file(ident);s=service.store
-    # Una versión migrada puede apuntar a la copia de trabajo: preservar su ubicación anterior.
-    current=s.rows('SELECT * FROM versiones_archivo WHERE id=?',(old['version_id'],))[0]
-    if service.path(current['ruta'])==service.path(old['ruta']):
-        s.db.execute('UPDATE versiones_archivo SET ruta=? WHERE id=?',(service.relative(revision),old['version_id']))
-    blob=service.path('datos/versiones/'+uid()+'.tif');blob.parent.mkdir(parents=True,exist_ok=True)
-    service.copy_new(service.path(row['ruta']),blob)
-    from .coding import digest,page_info
-    if digest(blob)!=row['hash_actual'] or len(page_info(blob,True))!=row['paginas']:raise ValueError('La nueva versión no supera la comprobación de contenido.')
-    s.db.execute("UPDATE versiones_archivo SET estado='Supersedido' WHERE id=?",(old['version_id'],))
-    version=register_version(s,row['documento_id'],service.relative(blob),row['hash_actual'],blob.stat().st_size,row['paginas'],action,old['version_id'],source=ident)
-    s.db.execute('UPDATE archivos_tiff SET version_id=? WHERE id=?',(version,ident))
-
 
 def lifecycle(service,ident,state):
     row=service.file(ident);s=service.store
@@ -80,5 +66,5 @@ def replacement(service,old_id,new_id):
 
 
 def canonical(store,row):
-    document=store.rows('SELECT * FROM documentos_logicos WHERE id=?',(row['documento_id'],))[0]
-    return '{}__{:03d}__{}.tif'.format(row['codigo'] or 'SIN_CODIGO',document['secuencia'],document['id'][:12].upper())
+    from .import_policy import visible_name,validate_name
+    return validate_name(visible_name(row))

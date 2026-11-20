@@ -32,12 +32,48 @@ class Reviews:
     def begin(self,delivery):
         self.ops.permit('revision');self.deliveries.verify(delivery);d=self.deliveries.get(delivery)
         self.check_integration(delivery)
+        if d['estado']=='Aprobada' and self.s.one('trabajos',d['trabajo_id'])['estado']=='Expediente cerrado':
+            raise ValueError('La entrega está aprobada. Reabre el expediente con motivo antes de iniciar otra revisión.')
+        opened=self.s.rows('SELECT id FROM sesiones_revision WHERE entrega_id=? AND fin IS NULL',(delivery,))
+        if opened:return opened[0]['id']
         ident=uuid.uuid4().hex
         with self.db:
             self.db.execute('INSERT INTO sesiones_revision(id,entrega_id,revisor,inicio) VALUES(?,?,?,?)',(ident,delivery,self.s.operador,now()))
             self.db.execute("UPDATE entregas SET estado='En revisión' WHERE id=?",(delivery,))
             self.state(d['trabajo_id'],'Revisión en curso','En revisión','Revisar entrega '+str(d['numero']))
         return ident
+
+    def finish(self,delivery,reason,confirmed=False):
+        """Cotejo humano explícito; no equivale a aprobación ni devolución."""
+        self.ops.permit('revision')
+        if not confirmed or not str(reason).strip():
+            raise ValueError('Confirma el cotejo documental e indica la evidencia de revisión.')
+        from .workflow_facts import Workflow
+        from .integrations import Integrations
+        workflow=Workflow(self.s);d=self.deliveries.get(delivery);work=d['trabajo_id']
+        self.check_integration(delivery)
+        stage=workflow.snapshot(work)
+        if stage['facts']['closed'] or stage['delivery']!=delivery or not stage['facts']['delivery_current']:
+            raise ValueError('Revisa la entrega vigente del expediente abierto; el inventario pudo cambiar.')
+        if not stage['facts']['scan_confirmed']:
+            raise ValueError('Falta confirmar el escaneo completo de la integración.')
+        if not stage['facts']['review_started']:
+            raise ValueError('Inicia la revisión de esta entrega antes de terminarla.')
+        self.deliveries.verify(delivery)
+        report=self.deliveries.validate(work,final=True,delivery=delivery)
+        if report['resultado'] not in ('OK','OK con advertencias'):
+            raise ValueError('Revisión bloqueada: '+'; '.join(i['mensaje'] for i in report['problemas']))
+        if content_hash(report['items'])!=d['inventario_hash']:
+            raise ValueError('Cambió el inventario: organiza y revisa la entrega completa actualizada.')
+        stage=workflow.snapshot(work)
+        if stage['facts']['review_finished']:
+            return delivery
+        with self.db:
+            workflow.record(work,'revision_terminada',stage['review_basis'],reason,delivery)
+            self.db.execute("UPDATE sesiones_revision SET estado='Terminada',fin=? WHERE entrega_id=? AND fin IS NULL",(now(),delivery))
+            self.state(work,'Listo para aprobación','Revisado',reason)
+        workflow.project([work],reason)
+        return delivery
 
     def observe(self,session,kind,description,responsible,document=None,version=None,page=None,location='',evidence='',blocking=True):
         self.ops.permit('observar')

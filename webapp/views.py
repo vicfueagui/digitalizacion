@@ -17,6 +17,8 @@ from .engine import get_engine
 from . import domain
 from .forms import action_form, LABELS
 from .security import login_limit
+from .action_guidance import guidance
+from .navigation import origin, work_scope, partial_request
 
 
 def role(user):
@@ -29,11 +31,12 @@ def role(user):
 def common(request):
     from app import VERSION
     return {'web_version': VERSION + ' · web candidata', 'demo_mode': settings.CONFIG['demo'],
+            'works_return_url': origin(request), 'work_scope': work_scope(request.path),
             'user_role': role(request.user) if hasattr(request, 'user') and request.user.is_authenticated else ''}
 
 
-def call(request, function, ticket=None):
-    return get_engine().call(request.user.get_username(), function, ticket)
+def call(request, function, ticket=None, recovery=False):
+    return get_engine().call(request.user.get_username(), function, ticket, recovery)
 
 
 def filters(request):
@@ -74,7 +77,7 @@ def works(request):
     f = filters(request)
     rows,summary = call(request, lambda s: build(s, f,request.GET.get('orden','nombre'),request.GET.get('desc')=='1'))
     page = Paginator(rows, 40).get_page(request.GET.get('page'))
-    return render(request, 'work_rows.html' if request.headers.get('HX-Request') else 'works.html',
+    return render(request, 'work_rows.html' if partial_request(request) else 'works.html',
                   {'page': page, 'filters': f, 'active': 'works', 'states': domain.STATES,'summary':summary,
                    'can_code':authorize(request,'code'),'return_url':request.get_full_path()})
 
@@ -82,8 +85,12 @@ def works(request):
 @login_required
 @require_GET
 def kanban(request):
-    return render(request, 'board_rows.html' if request.headers.get('HX-Request') else 'board.html',
-                  {'columns': call(request, lambda s: domain.board(s, filters(request))), 'filters': filters(request), 'active': 'kanban'})
+    columns = call(request, lambda s: domain.board(s, filters(request)))
+    for column in columns:
+        for work in column['items']:
+            work['move_token'] = signing.dumps([request.user.pk,work['id'],work['workflow']['fingerprint'],uuid.uuid4().hex],salt='tablero')
+    return render(request, 'board_rows.html' if partial_request(request) else 'board.html',
+                  {'columns': columns, 'filters': filters(request), 'active': 'kanban'})
 
 
 @login_required
@@ -92,6 +99,7 @@ def expediente(request, work):
     try: data = call(request, lambda s: domain.detail(s, work))
     except ValueError: raise Http404('Expediente inexistente')
     data['active'] = 'works'
+    data['guidance'] = guidance(data, role(request.user))
     selected = request.GET.get('recepcion')
     if selected:
         data['viewed_receipt'] = next((i for i in data['integrations'] if str(i['id'])==selected),None)
@@ -109,7 +117,7 @@ def folios(request):
     except (ValueError, TypeError): raise Http404('Folio inexistente')
     data.update(active='folios', selected=selected, query=query, condition=condition,
                 conditions=['Esperado','Recibido / cotejado','Faltante','Discrepancia','Devuelto'])
-    return render(request, 'folio_rows.html' if request.headers.get('HX-Request') else 'folios.html', data)
+    return render(request, 'folio_rows.html' if partial_request(request) else 'folios.html', data)
 
 
 @login_required
@@ -173,7 +181,10 @@ def safe_csv(value):
 @login_required
 @require_GET
 def preview_image(request, work, file_id, page):
-    try: data = call(request, lambda s: domain.image(s, work, file_id, page - 1))
+    try:
+        from . import desk
+        descriptor=call(request,lambda s:desk.preview_descriptor(s,work,file_id,page-1))
+        data=desk.render_preview(descriptor)
     except (ValueError, OSError, EOFError): raise Http404('No se pudo abrir esa página')
     return HttpResponse(data, content_type='image/png')
 
@@ -197,6 +208,10 @@ def authorize(request, action):
 def action(request, action, work=0):
     if action not in LABELS: raise Http404('Acción desconocida')
     if not authorize(request, action): return HttpResponseForbidden('Tu perfil no permite esta acción.')
+    if action == 'export_delivery':
+        if request.method == 'POST':
+            return HttpResponse('Abre Exportar copia y elige una carpeta; este formulario anterior ya no exporta automáticamente.', status=409)
+        return redirect('delivery_export', work=work, delivery=request.GET.get('entrega', 'seleccionar'))
     try: context = action_context(request, work)
     except ValueError: raise Http404('Expediente inexistente')
     form = action_form(action, context, request.POST if request.method == 'POST' else None, request.FILES or None)
@@ -209,6 +224,10 @@ def action(request, action, work=0):
             return HttpResponseForbidden('El formulario venció o pertenece a otra sesión. Ábrelo nuevamente.')
         if form.is_valid():
             data = dict(form.cleaned_data)
+            if work:
+                if len(identity)!=5:
+                    return HttpResponseForbidden('Abre un formulario nuevo para comprobar la versión actual del expediente.')
+                data['_fingerprint'] = identity[4]
             for key, value in list(data.items()):
                 if hasattr(value, 'isoformat'): data[key] = value.isoformat()
                 elif isinstance(value, bool): data[key] = 'on' if value else ''
@@ -237,25 +256,35 @@ def action(request, action, work=0):
                 return redirect('expediente', work=work) if work else redirect('folios')
             except (ValueError, OSError) as error:
                 form.add_error(None, str(error))
+                # Una validación rechazada puede haber registrado su informe.
+                # El nuevo intento debe firmar el estado posterior al resultado.
+                context = action_context(request,work)
                 ticket = ''  # Nuevo intento explícito; el anterior queda registrado.
             finally:
                 for path in paths:
                     path.unlink(missing_ok=True)
                     path.parent.rmdir()
     if not ticket:
-        ticket = signing.dumps([request.user.pk, action, work, uuid.uuid4().hex], salt='accion')
+        ticket = signing.dumps([request.user.pk, action, work, uuid.uuid4().hex,
+                                context['workflow']['fingerprint'] if work else None], salt='accion')
     if request.method == 'GET':
-        for key in ('archivo', 'entrega', 'folio', 'pagina', 'tipo', 'item'):
+        for key in ('archivo', 'entrega', 'folio', 'pagina', 'tipo', 'item', 'incidencia', 'correccion', 'observacion'):
             if key in form.fields and request.GET.get(key): form.initial[key] = request.GET[key]
         if 'seleccion' in form.fields: form.initial['seleccion'] = request.GET.getlist('seleccion')
-    return render(request, 'action.html', dict(form=form, ticket=ticket, title=LABELS[action], action=action,
+    selected_delivery = request.POST.get('entrega', '') if request.method == 'POST' else request.GET.get('entrega', '')
+    guide = guidance(context, role(request.user), action, selected_delivery)
+    if request.method == 'GET' and 'entrega' in form.fields and not selected_delivery and action in ('begin_review', 'finish_review', 'approve'):
+        form.initial['entrega'] = context['workflow'].get('delivery') or ''
+    return render(request, 'action.html', dict(form=form, ticket=ticket, title=LABELS[action], action=action, guidance=guide,
                   work=context.get('work'), context=context, active='works' if work else 'folios'))
 
 
 @login_required
 @require_GET
 def help_page(request):
-    documents = [('Expedientes y estación TIFF 0.8.2', 'GUIA_ESTACION_TIFF_V082.md'),
+    documents = [('Asistente OCR: aprendizaje y revisión de sugerencias (candidata)', 'GUIA_OCR_APRENDIZAJE.md'),
+                 ('OCR: piloto y evaluación pendientes', 'OCR_PILOTO_Y_EVALUACION.md'),
+                 ('Navegación, expedientes y revisión 0.8.7', 'GUIA_ESTACION_TIFF_V082.md'),
                  ('Estación, conteo e indicadores 0.8.1 (antecedente)', 'GUIA_WEB_V081.md'),
                  ('Integraciones y entregas', 'INTEGRACIONES_V070.md'), ('Recepción e indicadores', 'RECEPCION_INDICADORES_V061.md'),
                  ('Operación paso a paso', 'OPERACION_V05.md'), ('Guía base 0.8.0 (antecedente)', 'GUIA_WEB_V080.md')]
@@ -285,7 +314,8 @@ def delivery_view(request, work, delivery):
         d = domain.Deliveries(store).get(delivery)
         if d['trabajo_id'] != work: raise ValueError('Entrega ajena al expediente')
         manifest = domain.Deliveries(store).verify(delivery)
-        return {'delivery': d, 'manifest': manifest, 'work_id': work, 'active': 'works'}
+        return {'delivery': d, 'manifest': manifest, 'work_id': work, 'active': 'works',
+                'workflow': domain.Workflow(store).snapshot(work)}
     try: data = call(request, read)
     except (ValueError, OSError): return HttpResponse('La entrega no pudo verificarse. Conserva sus archivos y revisa el expediente.', status=409)
     return render(request, 'delivery.html', data)
@@ -302,7 +332,9 @@ def delivery_image(request, work, delivery, file_id, page):
         item = next((r for r in manifest['items'] if r['archivo_id'] == file_id), None)
         if not item or not 1 <= page <= item['paginas']: raise ValueError('Página ajena')
         from app.manifests import plain_path
-        frame = domain.render_page(plain_path(store.workspace.path(d['ruta']), item['ruta']), page - 1)
+        from app.delivery import referenced_delivery
+        _, sources = referenced_delivery(store.db, store.workspace, d)
+        frame = domain.render_page(sources[item['ruta']], page - 1)
         try:
             frame.thumbnail((1800, 1800)); out = io.BytesIO()
             with frame.convert('RGB') as rgb:

@@ -2,8 +2,40 @@ from django.urls import path
 from . import views
 from . import desk_views
 from . import desk_import
+from . import reconciliation
+from . import storage_views
+from . import board_actions
+from . import delivery_export
+from . import ocr_views
+from . import ocr_admin
 
 urlpatterns = [
+    path('administracion/conocimiento-ocr/',ocr_admin.index,name='ocr_knowledge'),
+    path('expedientes/<int:work>/ocr/decision/', ocr_views.decision, name='ocr_decision'),
+    path('expedientes/<int:work>/ocr/<str:ident>/sugerencias/', ocr_views.suggestions, name='ocr_suggestions'),
+    path('expedientes/<int:work>/ocr/', ocr_views.access, name='ocr_access'),
+    path('expedientes/<int:work>/ocr/analizar/', ocr_views.enqueue, name='ocr_enqueue'),
+    path('expedientes/<int:work>/ocr/<str:ident>/', ocr_views.status, name='ocr_status'),
+    path('expedientes/<int:work>/ocr/<str:ident>/accion/', ocr_views.control, name='ocr_control'),
+    path('expedientes/<int:work>/entrega/<str:delivery>/exportar/', delivery_export.page, name='delivery_export'),
+    path('expedientes/<int:work>/entrega/<str:delivery>/exportar/plan/', delivery_export.plan, name='delivery_export_plan'),
+    path('expedientes/<int:work>/entrega/<str:delivery>/exportar/archivo/', delivery_export.file, name='delivery_export_file'),
+    path('expedientes/<int:work>/entrega/<str:delivery>/exportar/registro/', delivery_export.receipt, name='delivery_export_receipt'),
+    path('kanban/<int:work>/mover/',board_actions.move,name='board_move'),
+    path('administracion/almacenamiento/', storage_views.index, name='storage'),
+    path('administracion/almacenamiento/analizar/', storage_views.analyze, name='storage_analyze'),
+    path('administracion/almacenamiento/plan/', storage_views.plan_report, name='storage_plan'),
+    path('administracion/almacenamiento/aplicar/', storage_views.apply, name='storage_apply'),
+    path('administracion/almacenamiento/<str:ident>/reanudar/', storage_views.resume, name='storage_resume'),
+    path('administracion/almacenamiento/<str:ident>/informe/', storage_views.report, name='storage_report'),
+    path('administracion/conciliacion/', reconciliation.index, name='reconciliation_index'),
+    path('expedientes/<int:work>/conciliar/', reconciliation.station, name='reconciliation'),
+    path('expedientes/<int:work>/conciliar/cargar/', reconciliation.upload, name='reconciliation_upload'),
+    path('expedientes/<int:work>/conciliar/cancelar-lote/', reconciliation.cancel_upload, name='reconciliation_cancel_upload'),
+    path('expedientes/<int:work>/conciliar/plan/', reconciliation.plan, name='reconciliation_plan'),
+    path('expedientes/<int:work>/conciliar/aplicar/', reconciliation.apply, name='reconciliation_apply'),
+    path('expedientes/<int:work>/conciliar/<str:ident>/reanudar/', reconciliation.resume, name='reconciliation_resume'),
+    path('expedientes/<int:work>/conciliar/<str:ident>/informe/', reconciliation.report, name='reconciliation_report'),
     path('expedientes/<int:work>/codificacion/importar/preparar/', desk_import.stage, name='desk_import_stage'),
     path('expedientes/<int:work>/codificacion/importar/confirmar/', desk_import.confirm, name='desk_import_confirm'),
     path('expedientes/<int:work>/codificacion/importar/cancelar/', desk_import.cancel, name='desk_import_cancel'),

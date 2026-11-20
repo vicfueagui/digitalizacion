@@ -5,7 +5,7 @@ import sqlite3
 import tkinter as tk
 from tkinter import ttk,messagebox,filedialog,simpledialog
 from pathlib import Path
-from .workspace import portable_name
+from .import_policy import visible_name
 from .coding import CodingService,render_page,pillow
 from .ui import Table,Form
 
@@ -116,7 +116,7 @@ class CodingWindow(CodingUIV3,tk.Toplevel):
             r['integracion']=labels.get(r['integracion_id'],'Sin asociación')
             corrections=self.parent.store.rows("SELECT id FROM correcciones_tiff WHERE archivo_id=? AND estado='Pendiente'",(r['id'],))
             if corrections:r['estado']='REESCANEAR'
-            r.update(nombre=portable_name(r['ruta']),fecha=datetime.datetime.fromtimestamp(r['fecha_origen']).strftime('%d/%m/%Y %H:%M:%S'))
+            r.update(nombre=visible_name(r),fecha=datetime.datetime.fromtimestamp(r['fecha_origen']).strftime('%d/%m/%Y %H:%M:%S'))
         self.files_table.fill(rows)
         valid=[i for i in selected if self.files_table.tree.exists(i)]
         if valid:self.files_table.tree.selection_set(valid)
@@ -161,7 +161,7 @@ class CodingWindow(CodingUIV3,tk.Toplevel):
         if self.image is not None:self.image.close()
         self.image=render_page(path,self.page,[] if self.original_view.get() else self.ops)
         self.page_label.set('Página {} / {} · {}'.format(self.page+1,row['paginas'],row['codigo'] or 'Sin código'))
-        self.draw();self.info.set('{} · página {}/{} · {}×{} px · {} · {}'.format(path.name,self.page+1,row['paginas'],self.image.width,self.image.height,row['codigo'] or 'Sin código','CAMBIOS SIN GUARDAR' if self.ops else 'Sin cambios pendientes'))
+        self.draw();self.info.set('{} · página {}/{} · {}×{} px · {} · {}'.format(visible_name(row),self.page+1,row['paginas'],self.image.width,self.image.height,row['codigo'] or 'Sin código','CAMBIOS SIN GUARDAR' if self.ops else 'Sin cambios pendientes'))
     def draw(self):
         if self.image is None:return
         from PIL import Image,ImageTk
@@ -262,7 +262,7 @@ class CodingWindow(CodingUIV3,tk.Toplevel):
     def rename(self):
         row=self.require()
         if not self.pending():return
-        name=simpledialog.askstring('Renombrar','Nombre completo con código y extensión TIFF:',initialvalue=portable_name(row['ruta']),parent=self)
+        name=simpledialog.askstring('Renombrar','Nombre completo con código y extensión TIFF:',initialvalue=visible_name(row),parent=self)
         if name:self.service.rename(self.current,name);self.refresh_files();self.render();self.parent.refresh()
     def import_files(self):
         if not self.pending():return

@@ -13,4 +13,5 @@ document.addEventListener('DOMContentLoaded',()=>{
   });
 });
 
-document.addEventListener("DOMContentLoaded",()=>{const p=new URLSearchParams(location.search),back=p.get("volver");if(back&&back.startsWith("/expedientes/")&&!back.startsWith("//")){document.querySelectorAll("[data-back-works]").forEach(a=>a.href=back);document.querySelectorAll("a[href*=codificacion]").forEach(a=>{const u=new URL(a.href);u.searchParams.set("volver",back);a.href=u;});}const o=document.querySelector("#orden");if(o&&p.get("orden"))o.value=p.get("orden");});
+
+document.addEventListener('DOMContentLoaded',()=>{const errors=document.getElementById('form-errors');if(errors)errors.focus();});

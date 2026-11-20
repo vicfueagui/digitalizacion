@@ -1,11 +1,11 @@
 {
   "version": 1,
-  "revision": "2026-10-19; edición pública: AGENTS, contexto y plan revisados íntegramente; documentación histórica omitida",
-  "criterio": "No renovar huellas sin revision del texto. La lista de rutas la fija el exportador.",
+  "revision": "2026-11-20; resúmenes públicos revisados; continuación del respaldo preparado el 19. Sin registros operativos ni secretos.",
+  "criterio": "No renovar huellas sin revisión del texto. La lista de rutas la fija el exportador.",
   "revisados": {
-    "CONTEXTO_CHATGPT.md": "9f78a5b033300acc561d4733aff6b9636f1db84f2aa86809733d35e83d65ca50",
-    "AGENTS.md": "c47ec545fb00db22b8694a922caa4b9aa0a9e8d07506271a772f8234f53be00f",
-    "docs/VALIDACION_FASE_B_HP.md": "3382e3ca2af8e5973e990627a10487082060a0a9cc2b9571186c2e86cfac7306",
-    "docs/PLAN_MODERNIZACION.md": "b4d7d6c959a41704cd9353f5c6ac5e0f6cd5e23fea40d272ec335b7f569844dd"
+    "CONTEXTO_CHATGPT.md": "aa6feb53a44926bafe8ec67d84b893e13feb5c7505384262c4851e88c6a28f3d",
+    "AGENTS.md": "0d1b1adbeb10c2db17f9d1a01b6e2bd1f962d8b72db79806fb582ef81e15fdb5",
+    "docs/CONTEXTO_PROYECTO.md": "ff1c28ae27b70c216dab905e88d4af56ee836fb0d7eb610435a0f9e1d1d9f339",
+    "docs/BITACORA_DESARROLLO.md": "e50f944143de4b110b2f3fb6dbc8a535d08dc6a901d6595f6ca88c04b0fa8030"
   }
 }
