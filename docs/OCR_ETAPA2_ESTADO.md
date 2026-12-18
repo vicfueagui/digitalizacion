@@ -1,7 +1,5 @@
-# OCR etapa 2 · estado público
+# Estado público OCR
 
-0.8.8-dev instalada y verificada. Motor local, cola/caché, estación de sugerencias, memoria de decisiones individuales y administración declarativa disponibles con confirmación humana.
+0.8.11 conserva OCR de la primera página física, revisión humana, SUGGEST_ONLY, memoria compatible y reglas locales gobernadas. No hay autoaplicación, evaluación de exactitud real ni reglas Access equivalentes certificadas. La instalación vigente está verificada; los documentos de candidata describen antecedentes.
 
-Sigue pendiente evaluar calidad con un conjunto privado independiente y validar la equivalencia semántica de reglas Access: 0 equivalencias certificadas. No se exige VBA separado ni se habilita autoaplicación.
-
-Consultar [contexto vigente](../CONTEXTO_CHATGPT.md), [guía de uso](GUIA_OCR_APRENDIZAJE.md) y [piloto](OCR_PILOTO_Y_EVALUACION.md). Los documentos de incrementos 2/3 son antecedentes, no el estado actual de instalación.
+Ver ../CONTEXTO_CHATGPT.md, GUIA_OCR_APRENDIZAJE.md y OCR_PILOTO_Y_EVALUACION.md. Fuentes Access, reglas y ejemplos operativos permanecen privados.

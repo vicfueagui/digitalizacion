@@ -104,3 +104,12 @@ python_web_ruta.txt
 /docs/PROMPT_*.md
 *.dll
 *.traineddata
+
+# Reglas, conocimiento y auxiliares operativos locales; respaldo publico separado.
+/codigos/
+/metricas_tiff.ps1
+/organizar_tiff_reporte_detallado.bat
+/REVISAR_*.bat
+/VER_DEMO_WEB.bat
+/docs/analisis_sys_prompts.txt
+/docs/uso de otras ia.txt

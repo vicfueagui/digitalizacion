@@ -74,12 +74,14 @@ def home(request):
 @require_GET
 def works(request):
     from .work_table import build
+    from .report_views import filtered_url
     f = filters(request)
     rows,summary = call(request, lambda s: build(s, f,request.GET.get('orden','nombre'),request.GET.get('desc')=='1'))
     page = Paginator(rows, 40).get_page(request.GET.get('page'))
     return render(request, 'work_rows.html' if partial_request(request) else 'works.html',
                   {'page': page, 'filters': f, 'active': 'works', 'states': domain.STATES,'summary':summary,
-                   'can_code':authorize(request,'code'),'return_url':request.get_full_path()})
+                   'can_code':authorize(request,'code'),'return_url':request.get_full_path(),
+                   'report_url':filtered_url(request.GET)})
 
 
 @login_required

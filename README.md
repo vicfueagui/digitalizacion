@@ -1,27 +1,38 @@
-# Digitalización web 0.8.8
+# Digitalización web 0.8.11
 
-Respaldo de código y documentación revisada de la versión **0.8.8-dev**. Incluye la estación TIFF, integraciones, revisión y entregas, filtros de navegación y el asistente OCR con memoria de decisiones confirmadas.
+Respaldo de las fuentes de **0.8.11-dev**, preparado el 18 de diciembre de 2026. Incluye código de negocio y web, recursos y licencias, perfiles de dependencias, pruebas ficticias, herramientas y documentación pública revisada. Los 180 archivos de la versión instalada se conservan sin cambios.
 
-**Esta rama contiene fuentes; no es un respaldo de expedientes ni un instalador listo para sustituir una oficina existente.** No incluye cuentas, configuración privada, bases, TIFF, Access, entornos Python ni binarios de Tesseract. La aplicación diaria ya instalada se abre con INICIAR.bat y la cuenta existente; no requiere descargar este repositorio.
+El sistema gestiona recepción, folios, expedientes e integraciones, conteo físico, TIFF, codificación, revisión, incidencias y entregas. **Reportes CSV** permite filtrar todas las coincidencias y elegir, buscar y ordenar 131 columnas, con 14 predeterminadas y fechas, etapas y cantidades adicionales. El OCR examina la primera página física y requiere confirmación humana; no autoaplica códigos.
 
 ## Guías
 
-- [Estado, arquitectura, pruebas y pendientes](CONTEXTO_CHATGPT.md).
-- [Estación de codificación TIFF](docs/GUIA_ESTACION_TIFF_V082.md).
-- [Asistente OCR y Recordar](docs/GUIA_OCR_APRENDIZAJE.md).
-- [Despliegue supervisado OCR](docs/DESPLIEGUE_OCR_V088.md).
-- [Evaluación independiente pendiente](docs/OCR_PILOTO_Y_EVALUACION.md).
+- [Estado y pruebas comprobadas](CONTEXTO_CHATGPT.md).
+- [Reportes CSV y significado de las columnas](docs/REPORTES_CSV.md).
+- [Estación TIFF](docs/GUIA_ESTACION_TIFF_V082.md).
+- [OCR y Recordar](docs/GUIA_OCR_APRENDIZAJE.md).
+- [Alcance del respaldo y recuperación](docs/RESPALDO_GITHUB_0811.md).
+- [Cierre de la actualización de reportes](docs/ACTUALIZACION_REPORTES_V0811.md).
 
-La documentación congelada de las candidatas conserva antecedentes de desarrollo. El estado público vigente es 0.8.8 instalada y verificada, núcleo 9 / TIFF 5 / OCR 1. No hay reglas Access equivalentes certificadas ni autoaplicación de códigos.
+## Alcance
 
-## Desarrollo y recuperación
+La instalación local 0.8.11 se verificó el 15 de diciembre de 2026, núcleo 9 / TIFF 5 / OCR 1. Esta publicación conserva fuentes: no contiene expedientes, bases, TIFF, Access, reglas o ejemplos operativos, cuentas, contraseñas, configuración local, respaldos privados ni entornos Python/binarios/modelos OCR. Los documentos de continuidad públicos son resúmenes; las evidencias operativas completas permanecen privadas. Las guías históricas conservadas describen su versión y no sustituyen este estado.
 
-Servidor: Python 3.14.8 y dependencias fijadas en requirements-modern.txt. El negocio compartido conserva compatibilidad 3.8.10. Trabajar en una carpeta separada con datos ficticios; revisar el destino antes de ejecutar un comando. No abrir datos reales con scripts de demo ni retirar marcas de actualización. Un entorno nuevo requiere preparación, runtime y activación propios.
+Una clonación no activa automáticamente una oficina. No copiar estos archivos encima de una instalación en uso. La aplicación diaria ya instalada sigue usando INICIAR.bat y la cuenta existente. Una recuperación requiere también el respaldo privado de datos, configuración y runtime, un entorno compatible y una activación supervisada.
 
-Antes de migrar o recuperar una oficina: cierre coordinado, respaldo privado nuevo, restauración y validación sobre copia, comprobación de compatibilidad, instalación supervisada y cotejo final. No restaurar sobre trabajo posterior. El repositorio no reemplaza estos pasos.
+## Desarrollo y comprobación
 
-MANIFIESTO_RESPALDO.json identifica las fuentes elegidas. Los 181 archivos procedentes del paquete instalado conservan sus bytes; se omitieron tres informes internos de Access. La documentación pública de continuidad se redactó aparte sin modificar el código operativo. Las pruebas históricas del respaldo anterior se conservan como fuentes de referencia; no se afirma que todas hayan sido reejecutadas contra esta copia.
+Usar una carpeta separada y datos ficticios. El perfil web comprobado es Python 3.14.8 x64 con requirements-modern.txt; el perfil de negocio legado conserva sintaxis 3.8. Los recursos web se sirven localmente y sus licencias están en webapp/static/vendor. No se actualizan dependencias mediante este respaldo.
 
-Los recursos web de terceros incluyen sus licencias originales. Los binarios/modelos OCR permanecen en el runtime privado, con procedencia y licencias documentadas; no se redistribuyen aquí.
+Con un entorno de desarrollo preparado y sus dependencias instaladas:
 
-Para compartir contexto, preparar el intérprete local indicado por EXPORTAR_CONTEXTO.bat y ejecutar ese comando. Genera un adjunto manual y reporta omisiones; no sincroniza automáticamente con ChatGPT ni GitHub.
+```text
+python -B tools/probar_respaldo_0811.py --resultado resultado-nuevo.json
+node tests/test_reports_panel.cjs
+```
+
+El primer comando ejecuta pruebas de reportes, exportador, contrato OCR y flujo manual con bases e imágenes temporales. No necesita Tesseract para el contrato simulado. El segundo comprueba el comportamiento DOM del selector de columnas; no certifica renderizado visual. Los demás tests históricos se conservan como fuentes y no se declara que toda la suite antigua haya sido reejecutada o aprobada.
+
+MANIFIESTO_RESPALDO.json enumera tamaños y huellas de los archivos publicados; ORIGEN_INSTALADO_0811.json permite cotejar los 180 archivos exactos. La rama fechada conserva main y los respaldos anteriores, sin vigilancia ni sincronización automática.
+
+
+Comprobación de este respaldo, 18 de diciembre de 2026: 56/56 pruebas Python y 14/14 comprobaciones DOM ejecutadas desde la copia preparada, con datos temporales y guarda de acceso a bases/imágenes. Sintaxis de 166 fuentes Python comprobada. No se reejecutó toda la suite histórica ni se certifica renderizado visual.

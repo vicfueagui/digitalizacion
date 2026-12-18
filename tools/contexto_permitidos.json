@@ -1,11 +1,15 @@
 {
   "version": 1,
-  "revision": "2026-11-20; resúmenes públicos revisados; continuación del respaldo preparado el 19. Sin registros operativos ni secretos.",
+  "revision": "2026-12-18; ocho documentos públicos revisados íntegramente para este respaldo; detectores conservados",
   "criterio": "No renovar huellas sin revisión del texto. La lista de rutas la fija el exportador.",
   "revisados": {
-    "CONTEXTO_CHATGPT.md": "aa6feb53a44926bafe8ec67d84b893e13feb5c7505384262c4851e88c6a28f3d",
-    "AGENTS.md": "0d1b1adbeb10c2db17f9d1a01b6e2bd1f962d8b72db79806fb582ef81e15fdb5",
-    "docs/CONTEXTO_PROYECTO.md": "ff1c28ae27b70c216dab905e88d4af56ee836fb0d7eb610435a0f9e1d1d9f339",
-    "docs/BITACORA_DESARROLLO.md": "e50f944143de4b110b2f3fb6dbc8a535d08dc6a901d6595f6ca88c04b0fa8030"
+    "CONTEXTO_CHATGPT.md": "b56b3fe95aba29a66ee340253f114f57909113ba967f0748d7ff6772066af790",
+    "AGENTS.md": "651fc13d2ed5f69744b52fad851eedad7f72e2f06d5c96c22ceb1e3b4cd6eb9c",
+    "docs/CONTEXTO_PROYECTO.md": "bd89c8b7a0bb393e6067a4e12650c28ac3ad703c114df8f392ac2b9ccb27c369",
+    "docs/BITACORA_DESARROLLO.md": "3c9fcc8a16337dc107b81b6e8653f6b009d1681bbe4b405cedbd9a935449891f",
+    "docs/VALIDACION_FASE_B_HP.md": "a46c719b2c273d886bac7db0d1a9c238f67b5351113ff17804d4f13141f712ac",
+    "docs/PLAN_MODERNIZACION.md": "c7117d65118fea17a64073d35252c332319d8eecb82e8ba99c7585e093a3daca",
+    "docs/RESPALDOS.md": "b08a0c2a2096100513e75136742eab6020e6a3fa45036c636a16d1e00a143b7b",
+    "docs/INFRAESTRUCTURA.md": "606fc82f8fcc079ad092fcf45db3b7cc8d363c06676f938cd85085fcb9074f8c"
   }
 }

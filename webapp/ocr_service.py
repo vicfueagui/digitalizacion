@@ -10,6 +10,7 @@ from app.coding import CodingService
 from app.ocr.jobs import Jobs, initialize_candidate
 from app.ocr.runtime import TesseractEngine, configuration, plain, page_key, OCRFailure, digest
 from app.ocr.rules import canonical_hash
+from app.ocr.policy import SCOPE,PREPROCESSING,compatible_pages
 
 
 def expected(row):
@@ -26,8 +27,9 @@ def descriptor(store, work, ident, version):
 
 
 class OCRService:
-    def __init__(self, engine, config, mode="demo"):
+    def __init__(self, engine, config, mode="demo", recognizer=None, maintenance=False):
         self.engine=engine
+        self.maintenance=maintenance
         self.config=config
         self.config_hash=canonical_hash({k:v for k,v in config.items() if k!='runtime'})
         self.stopped=threading.Event()
@@ -38,7 +40,9 @@ class OCRService:
         self.cancel_lock=threading.Lock()
         temp=engine.workspace/'.web'/'ocr-tmp'
         temp.mkdir(exist_ok=True)
-        self.recognizer=TesseractEngine(config,temp,engine.workspace)
+        # Un motor alternativo se integra por OCREngine.recognize, sin cambiar
+        # la cola, las escrituras ni la política de aceptación humana.
+        self.recognizer=recognizer if recognizer is not None else TesseractEngine(config,temp,engine.workspace)
         if mode=='operational':
             from app.ocr.schema import verify
             engine.call('ocr',lambda s:verify(s.db))
@@ -48,6 +52,9 @@ class OCRService:
             engine.call('ocr',lambda s:initialize(s.db))
             from app.ocr.governance import initialize as initialize_governance
             engine.call('ocr',lambda s:initialize_governance(s.db))
+        # La comprobación del actualizador valida disponibilidad sin reanudar
+        # tareas ni aprendizaje preexistentes. El arranque normal mantiene su flujo.
+        if maintenance:return
         engine.call('ocr',lambda s:Jobs(s.db).recover())
         # Si el proceso cayó entre terminar OCR y aprender, reanudar la intención
         # humana persistida sin volver a codificar ni repetir una decisión.
@@ -73,6 +80,8 @@ class OCRService:
         with self.cancel_lock:self.cancelled_ids.add(ident)
 
     def run(self):
+        if self.maintenance:
+            self.stopped.wait();return
         try:
             while not self.stopped.is_set():
                 job=self.db(lambda q:q.claim())
@@ -94,20 +103,21 @@ class OCRService:
         def check_source(store):
             return descriptor(store,job['work'],job['file_id'],version)
         try:
-            if job['config_hash']!=self.config_hash: raise OCRFailure('CONFIGURACION_OBSOLETA')
-            for page in range(1,job['total']+1):
+            if job['config_hash']!=self.config_hash or job['total']!=1: raise OCRFailure('CONFIGURACION_OBSOLETA')
+            for page in (1,):
                 if cancelled(): raise OCRFailure('CANCELADO')
                 if not self.db(lambda q:q.current(ident,lease)):return
                 if time.monotonic()-started>180: raise OCRFailure('TIEMPO_DOCUMENTO')
                 source=self.engine.call('ocr',check_source)
-                if source['pages']!=job['total']: raise OCRFailure('ORIGEN_OBSOLETO')
                 key=page_key(source['hash'],source['version'],page,self.config)
                 result=self.db(lambda q:q.cached(key))
+                if result is not None and not compatible_pages([result]):result=None
                 if result is not None and digest(plain(source['path'],self.engine.workspace))!=source['hash']:
                     raise OCRFailure('ORIGEN_OBSOLETO')
                 if result is None:
-                    result=self.recognizer.read(source['path'],source['hash'],page,cancel=cancelled,
-                                                timeout=min(45,max(.1,180-(time.monotonic()-started))))
+                    result=self.recognizer.recognize(dict(path=source['path'],hash=source['hash'],page=1,total_pages=source['pages']),
+                        dict(cancel=cancelled,timeout=min(45,max(.1,180-(time.monotonic()-started)))))
+                if not compatible_pages([result]):raise OCRFailure('CONFIGURACION_OBSOLETA')
                 def save(store):
                     check_source(store)
                     return Jobs(store.db).save_page(ident,lease,page,key,result)
@@ -125,7 +135,7 @@ class OCRService:
             self.db(lambda q:q.finish(ident,lease,'ERROR_OCR'))
 
 
-def attach(engine):
+def attach(engine, maintenance=False):
     engine.ocr=None
     engine.ocr_error=None
     try:
@@ -133,8 +143,18 @@ def attach(engine):
         loaded=load_configuration(engine.workspace)
         if loaded is None:return
         config,mode=loaded
-        engine.ocr=OCRService(engine,config,mode)
+        engine.ocr=OCRService(engine,config,mode,maintenance=maintenance)
         engine.ocr.start()
+    except OCRFailure as error:
+        engine.ocr=None
+        from .ocr_diagnostics import unavailable
+        engine.ocr_error=unavailable(str(error))[0]
+    except FileNotFoundError:
+        engine.ocr=None
+        engine.ocr_error='MOTOR_NO_ENCONTRADO'
+    except (ValueError,TypeError,KeyError):
+        engine.ocr=None
+        engine.ocr_error='CONFIGURACION_INVALIDA'
     except Exception:
         engine.ocr=None
         engine.ocr_error='OCR_NO_DISPONIBLE'

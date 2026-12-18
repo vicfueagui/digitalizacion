@@ -8,8 +8,10 @@ from . import board_actions
 from . import delivery_export
 from . import ocr_views
 from . import ocr_admin
+from . import report_views
 
 urlpatterns = [
+    path('reportes/',report_views.index,name='reports'),
     path('administracion/conocimiento-ocr/',ocr_admin.index,name='ocr_knowledge'),
     path('expedientes/<int:work>/ocr/decision/', ocr_views.decision, name='ocr_decision'),
     path('expedientes/<int:work>/ocr/<str:ident>/sugerencias/', ocr_views.suggestions, name='ocr_suggestions'),

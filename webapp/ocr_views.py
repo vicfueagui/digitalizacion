@@ -36,7 +36,9 @@ def access(request,work):
         return JsonResponse(dict(available=True,ticket=signing.dumps([request.user.pk,work],salt='ocr'),
                                  engine=enabled.config['engine_version']))
     except ValueError:
-        return JsonResponse(dict(available=False,message='OCR no disponible; la codificación manual sigue disponible.'))
+        from .ocr_diagnostics import unavailable
+        code,message=unavailable(getattr(get_engine(),'ocr_error',None))
+        return JsonResponse(dict(available=False,diagnostic=code,message=message))
 
 
 @login_required
@@ -51,7 +53,7 @@ def enqueue(request,work):
         version=values.get('expected')
         def run(store):
             data=descriptor(store,work,ident,version)
-            return Jobs(store.db).enqueue(str(request.user.pk),work,ident,version,worker.config_hash,data['pages'])
+            return dict(Jobs(store.db).enqueue(str(request.user.pk),work,ident,version,worker.config_hash,1),physical_total=data['pages'],scope='physical-first-page-v1')
         result=call(request,run)
         worker.wake.set()
         return JsonResponse(result,status=202)
@@ -63,8 +65,13 @@ def enqueue(request,work):
 def status(request,work,ident):
     if not authorize(request,'code'): return JsonResponse({'error':'Sin permiso.'},status=403)
     try:
-        service()
-        row=call(request,lambda s:Jobs(s.db).public(ident,str(request.user.pk),request.user.is_superuser))
+        worker=service()
+        def run(store):
+            q=Jobs(store.db);job=q.row(ident)
+            result=q.public(ident,str(request.user.pk),request.user.is_superuser)
+            source=descriptor(store,work,job['file_id'],json.loads(job['expected']))
+            return dict(result,physical_total=source['pages'],scope='physical-first-page-v1' if job['config_hash']==worker.config_hash and job['total']==1 else 'historical')
+        row=call(request,run)
         if row['work']!=work: raise ValueError('Análisis ajeno.')
         return JsonResponse(row)
     except ValueError:return JsonResponse({'error':'Análisis no disponible.'},status=404)
@@ -84,7 +91,9 @@ def control(request,work,ident):
             row=q.public(ident,str(request.user.pk),request.user.is_superuser)
             if row['work']!=work: raise ValueError('Análisis ajeno.')
             if action=='cancel':q.cancel(ident,str(request.user.pk),request.user.is_superuser)
-            else:q.retry(ident,str(request.user.pk),request.user.is_superuser)
+            else:
+                if q.row(ident)['config_hash']!=worker.config_hash or row['total']!=1:raise ValueError('Analiza nuevamente la primera página.')
+                q.retry(ident,str(request.user.pk),request.user.is_superuser)
             return q.public(ident,str(request.user.pk),request.user.is_superuser)
         result=call(request,run)
         if action=='cancel':worker.signal_cancel(ident)
@@ -98,12 +107,12 @@ def control(request,work,ident):
 def suggestions(request,work,ident):
     if not authorize(request,'code'):return JsonResponse({'error':'Sin permiso.'},status=403)
     try:
-        service()
+        worker=service()
         from .ocr_actions import suggestion
         def run(store):
             row=Jobs(store.db).row(ident)
             if row['work']!=work:raise ValueError('Análisis ajeno.')
-            return suggestion(store,ident,str(request.user.pk),request.user.is_superuser)
+            return suggestion(store,ident,str(request.user.pk),request.user.is_superuser,config_hash=worker.config_hash)
         result=call(request,run)
         result['ticket']=signing.dumps([request.user.pk,work,result['id'],uuid.uuid4().hex],salt='ocr-decision')
         return JsonResponse(result)

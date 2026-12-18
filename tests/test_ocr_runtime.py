@@ -70,16 +70,16 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(list((self.root/'tmp').iterdir()),[])
         self.temp.cleanup()
 
-    def test_real_multipage_text_coordinates_conflict_original_unchanged(self):
+    def test_real_first_page_text_coordinates_original_unchanged(self):
         from app.ocr.rules import RuleEngine
         from app.ocr.examples import synthetic_rules,EXAMPLES
-        pages=[self.engine.read(self.source,self.hash,n) for n in (1,2)]
+        pages=[self.engine.read(self.source,self.hash,1,total_pages=2)]
         self.assertIn('TITULO PROFESIONAL',pages[0].text)
-        self.assertIn('CEDULA PROFESIONAL',pages[1].text)
+        self.assertNotIn('CEDULA PROFESIONAL',pages[0].text)
         self.assertTrue(pages[0].words)
         self.assertTrue(all('left' in w and 'ocr_confidence' in w for w in pages[0].words))
         result=RuleEngine().suggest(pages,synthetic_rules(),[c for c,_ in EXAMPLES],simulation=True)
-        self.assertTrue(result.abstention);self.assertFalse(result.can_auto_apply)
+        self.assertEqual(result.candidates[0].code,'FP-01');self.assertFalse(result.can_auto_apply)
 
     def test_wrong_hash(self):
         with self.assertRaisesRegex(OCRFailure,'ORIGEN_OBSOLETO'):self.engine.read(self.source,'0'*64,1)

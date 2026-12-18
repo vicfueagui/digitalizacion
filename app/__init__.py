@@ -1,3 +1,3 @@
 """Digitalización: servicios de expediente e interfaz web candidata."""
 
-VERSION = '0.8.8-dev'
+VERSION = '0.8.11-dev'

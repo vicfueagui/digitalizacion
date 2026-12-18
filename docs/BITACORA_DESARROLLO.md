@@ -1,11 +1,7 @@
 # Bitácora pública resumida
 
-- Octubre de 2026: transición web, estación de codificación, integraciones, almacenamiento y recuperación.
-- Noviembre de 2026: exportación con destino elegido y categorías, revisión con requisitos visibles, navegación que conserva filtros.
-- Noviembre de 2026: OCR local, memoria de decisiones individuales, conflictos, administración declarativa de reglas y métricas.
-- 17 de noviembre: instalación 0.8.8-dev completada con respaldo y validación de copia previos.
-- 19 de noviembre: cotejo de 184 archivos instalados y 57 del runtime aprobado; preparación del respaldo público de fuentes por solicitud del usuario.
+- 2026-11-20: respaldo público de fuentes 0.8.8 en una rama independiente, preservada.
+- 2026-12-15: 0.8.11 instalada y verificada, con reportes CSV, etapas, fechas y cantidades. Respaldo nuevo y copia validada antes de instalar; sin migraciones ni cambio de Python, motor o dependencias. La incidencia previa 0.8.10 permanece histórica.
+- 2026-12-18: usuario solicita respaldo completo del proyecto en GitHub. Preparación separada de fuentes, pruebas y guías públicas; sin abrir bases ni TIFF operativos y sin modificar la instalación. Los detalles de publicación se comprueban contra el manifiesto final.
 
-Los resultados exactos de pruebas y límites están en [el contexto](../CONTEXTO_CHATGPT.md). Los ensayos fallidos, datos, informes y rutas privados permanecen fuera de GitHub. Esta bitácora es un resumen revisado, no una copia del registro operativo.
-
-- 20 de noviembre: continuación del respaldo preparado el 19; revisión de privacidad y verificación remota previstas antes de declararlo publicado.
+Las bitácoras operativas extensas y sus rutas permanecen privadas. Ver CONTEXTO_PROYECTO.md y RESPALDO_GITHUB_0811.md.

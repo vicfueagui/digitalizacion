@@ -1,4 +1,16 @@
-# Asistente OCR y memoria de decisiones · web 0.8.8
+# Asistente OCR y memoria de decisiones · candidata 0.8.10
+
+## Alcance de esta candidata: primera página y orientación
+
+El asistente analiza exclusivamente la **página física 1 de cada TIFF**, aunque el visor muestre otra. Analizar pendientes aplica el mismo alcance a cada archivo; Recordar y los reintentos también. Una lectura válida de esa página es completa para este alcance. Una página vacía, ilegible o con evidencia insuficiente no provoca lectura de las siguientes. La codificación manual sigue disponible y el visor conserva todas las páginas.
+
+El resultado muestra **«OCR: solo página 1 de N»** y el giro adicional aplicado al OCR en sentido horario, o **«Orientación no confirmada»**. La corrección usa OSD separado antes del reconocimiento español y solo admite cuartos de vuelta. Una evidencia débil, fallo o ausencia de OSD conserva la imagen entregada por el lector. No se aplica enderezado fino ni se elige el giro por un código de catálogo o cantidad de caracteres. El lector ya respeta la etiqueta de orientación TIFF; no se aplica de nuevo. Los bytes y versiones originales y el giro manual del visor se conservan.
+
+La caché y las sugerencias incluyen el alcance y la revisión de preprocesamiento. Los resultados anteriores incompatibles no se aceptan; hay que analizar explícitamente. Los ejemplos anteriores se conservan con su estado histórico, pero no influyen automáticamente sin procedencia compatible con esta revisión. Una nueva decisión humana con Recordar puede aprender de la primera página. No hay reprocesamiento masivo ni borrado del historial.
+
+En TIFF multipágina se excluyen reglas que requieran la última página o comprobar una ausencia en páginas no leídas. La página 1 no se transforma en «última» por ser la única analizada. Si falta evidencia queda la elección humana; SUGGEST_ONLY permanece obligatorio. La simulación declarativa de casos completos no certifica por sí sola su elegibilidad en este alcance.
+
+**Revisión separada:** `.development/ocr-primera-pagina-20261124/REVISAR_OCR_PRIMERA_PAGINA.bat`, puerto 8772. Cuenta ficticia en CUENTA_DEMO.txt de esa preparación. No utiliza la cuenta ni los datos de la operación. Esta candidata no se ha instalado; la diaria permanece en 0.8.9-dev. El apartado siguiente conserva antecedentes de la extensión OCR y sus procedimientos; no es una orden de instalación.
 
 Guía de la versión 0.8.8-dev con extensión OCR 1. La activación requiere el procedimiento de respaldo y validación; consulta el estado de instalación antes de usarla. Todo se procesa localmente, sin enviar TIFF, texto ni decisiones a servicios externos.
 

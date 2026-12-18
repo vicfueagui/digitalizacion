@@ -8,6 +8,7 @@ from app.ocr.memory import Memory,atomic_store,catalog_snapshot
 from app.ocr.rules import canonical_hash,RuleEngine,CODE,ENGINE_VERSION
 from app.ocr.normalization import VERSION as NORMALIZER_VERSION
 from .ocr_service import expected,descriptor
+from app.ocr.policy import SCOPE,PREPROCESSING,compatible_pages
 
 
 def catalog(store):return catalog_snapshot(CodingService(store).catalog())
@@ -18,7 +19,7 @@ def remember(store,worker,ticket,work,row,actor,enabled,suggestion_id=None,actio
     values=catalog(store);h=canonical_hash(values);job=None
     if enabled:
         try:
-            q=Jobs(store.db);queued=q.enqueue(actor,work,row['id'],expected(row),worker.config_hash,row['paginas'])
+            q=Jobs(store.db);queued=q.enqueue(actor,work,row['id'],expected(row),worker.config_hash,1)
             # Nueva elección consciente permite reintentar la lectura recordada,
             # respetando el límite de intentos. No reintentar un código humano.
             if queued['state'] in ('failed','cancelled'):q.retry(queued['id'],actor)
@@ -35,7 +36,10 @@ def remember(store,worker,ticket,work,row,actor,enabled,suggestion_id=None,actio
 
 
 def learn_finished(store,job_id):
-    q=Jobs(store.db);pages=q.results(job_id)
+    q=Jobs(store.db)
+    if q.row(job_id)['total']!=1:raise ValueError('Alcance histórico incompatible; requiere análisis explícito de primera página.')
+    pages=q.results(job_id)
+    if not compatible_pages(pages):raise ValueError('Lectura histórica fuera del alcance vigente; requiere análisis explícito.')
     decisions=store.db.execute("SELECT id,file_id,catalog_hash FROM ocr_decisions WHERE job_id=? AND learning_state='pending'",(job_id,)).fetchall()
     if not decisions:return
     current_catalog=canonical_hash(catalog(store))
@@ -46,22 +50,35 @@ def learn_finished(store,job_id):
             Memory(store.db).learn(ident,pages,CodingService(store).file(file_id))
 
 
+def rules_snapshot(store,catalog_hash):
+    """Distinguir ausencia de publicación de un catálogo posterior a la revisión."""
+    if not store.db.execute("SELECT 1 FROM sqlite_master WHERE name='ocr_rulesets'").fetchone():
+        return [],'none','SIN_REGLAS_ACTIVAS'
+    row=store.db.execute("SELECT payload,id,catalog_hash FROM ocr_rulesets WHERE state='published' LIMIT 1").fetchone()
+    if not row:return [],'none','SIN_REGLAS_ACTIVAS'
+    if row[2]!=catalog_hash:return [],'none','CATALOGO_CAMBIADO'
+    return json.loads(row[0]),row[1],None
+
+
 def published_rules(store):
-    # El panel de gobierno publicará únicamente versiones explícitas y probadas.
-    if not store.db.execute("SELECT 1 FROM sqlite_master WHERE name='ocr_rulesets'").fetchone():return [],'none'
-    row=store.db.execute("SELECT payload,id FROM ocr_rulesets WHERE state='published' AND catalog_hash=? ORDER BY created DESC LIMIT 1",(canonical_hash(catalog(store)),)).fetchone()
-    return (json.loads(row[0]),row[1]) if row else ([], 'none')
+    rules,ident,_=rules_snapshot(store,canonical_hash(catalog(store)))
+    return rules,ident
 
 
-def suggestion(store,job_id,owner,admin=False,persist=True):
+def suggestion(store,job_id,owner,admin=False,persist=True,config_hash=None):
     q=Jobs(store.db);public=q.public(job_id,owner,admin);job=q.row(job_id)
-    version=json.loads(job['expected']);descriptor(store,job['work'],job['file_id'],version)
-    pages=q.results(job_id);cats=catalog(store);ch=canonical_hash(cats);codes={c['code'] for c in cats}
+    if config_hash is not None and job['config_hash']!=config_hash:
+        raise ValueError('Cambió la configuración OCR; analiza el TIFF nuevamente.')
+    version=json.loads(job['expected']);source=descriptor(store,job['work'],job['file_id'],version)
+    if job['total']!=1:raise ValueError('Lectura histórica incompatible; analiza la primera página nuevamente.')
+    pages=q.results(job_id)
+    if not compatible_pages(pages):raise ValueError('Lectura histórica incompatible; analiza la primera página nuevamente.')
+    cats=catalog(store);ch=canonical_hash(cats);codes={c['code'] for c in cats}
     eligible={r[0] for r in store.db.execute('''SELECT e.id FROM ocr_examples e JOIN archivos_tiff a ON a.id=e.file_id
         WHERE a.version_id=e.version_id AND a.hash_actual=e.original_hash AND a.codigo=e.code AND a.activo=1''')}
     memory=Memory(store.db).suggest(pages,ch,codes,job['file_id'],eligible)
-    rules,rules_id=published_rules(store)
-    rule_result=RuleEngine().suggest(pages,rules,sorted(c for c in codes if CODE.fullmatch(c))) if rules else None
+    rules,rules_id,rules_unavailable=rules_snapshot(store,ch)
+    rule_result=RuleEngine().suggest(pages,rules,sorted(c for c in codes if CODE.fullmatch(c)),physical_total=source['pages']) if rules else None
     choices={c['code']:dict(c,title=next(v['title'] for v in cats if v['code']==c['code'])) for c in memory['candidates']}
     if rule_result:
         for c in rule_result.candidates:
@@ -72,11 +89,17 @@ def suggestion(store,job_id,owner,admin=False,persist=True):
     if memory['abstention']=='CONFLICTO_EJEMPLOS':reason='CONFLICTO_EJEMPLOS'
     if memory['abstention']=='LIMITE_TIEMPO':reason='LIMITE_TIEMPO'
     if rule_result and rule_result.abstention and rule_result.candidates:reason=rule_result.abstention
+    reading=dict(expected=1,physical_total=source['pages'],scope=SCOPE,orientation=pages[0].configuration.get('orientation',dict(status='unconfirmed',rotation_cw=0)),processed=len(pages),with_text=sum(bool(p.text.strip()) for p in pages),
+                 empty_pages=[p.page for p in pages if not p.text.strip()])
+    if not choices:
+        if not reading['with_text']:reason='SIN_TEXTO'
+        elif memory['abstention']!='LIMITE_TIEMPO':reason=(rule_result.abstention if rule_result else rules_unavailable) or reason
     payload=dict(candidates=list(choices.values())[:3],abstention=reason,can_auto_apply=False,
                  catalog_hash=ch,rules_hash=canonical_hash(rules),memory_hash=memory['memory_hash'],
                  job_id=job_id,file_id=job['file_id'],expected=version,normalizer_version=memory['feature_version'],
                  ruleset_id=rules_id,rule_engine_version=ENGINE_VERSION,rule_normalizer_version=NORMALIZER_VERSION,
-                 ocr_hash=canonical_hash([asdict(p) for p in pages]))
+                 ocr_hash=canonical_hash([asdict(p) for p in pages]),reading=reading,scope=SCOPE,preprocessing=PREPROCESSING,
+                 rule_versions=[dict(id=r['rule_id'],revision=r['revision'],code=r['target_code']) for r in rules])
     ident=canonical_hash(payload)
     if persist:
         with store.db:
@@ -91,7 +114,7 @@ def decide(store,worker,values,work,actor,owner,admin=False):
     if values.get('confirmed') is not True:raise ValueError('Confirma la revisión de este TIFF.')
     old=store.db.execute('SELECT job_id,payload FROM ocr_suggestions WHERE id=?',(ident,)).fetchone()
     if not old:raise ValueError('Sugerencia inexistente; analiza nuevamente.')
-    current=suggestion(store,old[0],owner,admin,persist=False)
+    current=suggestion(store,old[0],owner,admin,persist=False,config_hash=worker.config_hash)
     if current['id']!=ident:raise ValueError('Cambió el catálogo, el documento o la memoria; revisa la sugerencia nueva.')
     job=Jobs(store.db).row(old[0])
     if job['work']!=work or current['expected']!=values.get('expected') or job['file_id']!=values.get('file_id'):

@@ -34,8 +34,12 @@ def display_image(frame, bounds=None):
     return rgb
 
 
-def state(store, work):
-    coder = CodingService(store)
+def state(store, work, read_only=False):
+    if read_only:
+        # Verificación técnica: consultar sin completar atajos persistidos.
+        catalog_rows=store.rows("SELECT c.*,a.secuencia,a.favorito,n.combinacion,n.numero FROM catalogos c LEFT JOIN atajos a ON a.catalogo_id=c.id LEFT JOIN atajos_numericos n ON n.catalogo_id=c.id WHERE c.tipo='documento' AND c.activo=1 ORDER BY c.codigo")
+    else:
+        catalog_rows=CodingService(store).catalog()
     current = Integrations(store).current(work)
     context = Integrations(store).context(work)
     w = store.one('trabajos',work)
@@ -46,7 +50,7 @@ def state(store, work):
                   integration=r['integracion_id'],version=r['hash_actual'],version_id=r['version_id'],bytes=r['file_bytes'],
                   source_name=r['nombre_origen'],derived=bool(r['derived'])) for r in rows]
     catalog = [dict(id=r['id'],code=r['codigo'],title=r['titulo'],description=r.get('descripcion') or r.get('carpeta') or '',
-                    combo=r['combinacion'],number=r['numero'],sequence=r['secuencia']) for r in coder.catalog()]
+                    combo=r['combinacion'],number=r['numero'],sequence=r['secuencia']) for r in catalog_rows]
     return dict(work=work,context=context,files=files,catalog=catalog,integration=current['id'],
                 closed=w['estado']=='Expediente cerrado' or not w['activo'])
 

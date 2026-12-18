@@ -101,13 +101,13 @@ def get_engine():
     return _engine
 
 
-def start(workspace):
+def start(workspace, ocr_maintenance=False):
     global _engine
     if _engine is not None:
         raise RuntimeError('Servicio ya iniciado')
     _engine = Engine(workspace)
     from .ocr_service import attach
-    attach(_engine)
+    attach(_engine,maintenance=ocr_maintenance)
     return _engine
 
 

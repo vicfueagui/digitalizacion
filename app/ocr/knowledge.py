@@ -2,7 +2,9 @@
 
 No se importa desde el arranque ni se modifica el catálogo. Inicializar únicamente
 en la candidata y por migración explícita; nunca abrir una segunda conexión de
-negocio desde un worker. La publicación se mantiene deshabilitada en este incremento.
+negocio desde un worker. Este repositorio histórico no publica. La publicación
+revisada de paquetes rules + cases corresponde a Governance y ocr_rulesets;
+la estación no consume ocr_drafts directamente.
 """
 import json
 from datetime import datetime, timezone
@@ -105,4 +107,4 @@ class KnowledgeRepository:
         except BaseException:self.db.rollback();raise
 
     def publish(self,*args,**kwargs):
-        raise ValueError('Publicación deshabilitada: faltan evaluación de equivalencia, permisos y aprobación humana.')
+        raise ValueError('Este repositorio solo importa borradores históricos. Usa Governance con casos, pruebas y aprobación humana para publicar un conjunto revisado.')

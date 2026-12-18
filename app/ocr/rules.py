@@ -12,7 +12,7 @@ from time import monotonic
 from .contracts import Candidate, Classifier, Evidence, Suggestion
 from .normalization import VERSION, normalize, phrase
 
-ENGINE_VERSION='declarative-1'
+ENGINE_VERSION='declarative-2-physical-scope'
 CODE=re.compile(r'^(DP|FP|HL)-[0-9]{2}$')
 IDENT=re.compile(r'^[A-Za-z0-9_.:-]{3,100}$')
 SCOPES=('anywhere','heading','first_page','last_page','same_line')
@@ -95,7 +95,7 @@ def matches(page,index,total,condition,rule_id,deadline=None):
     return result
 
 class RuleEngine(Classifier):
-    def suggest(self,document_pages,rule_set,active_catalog,simulation=False,expected_catalog_hash=None):
+    def suggest(self,document_pages,rule_set,active_catalog,simulation=False,expected_catalog_hash=None,physical_total=None):
         deadline=monotonic()+2.0
         rules_hash=validate_set(rule_set)
         if not isinstance(active_catalog,(set,list,tuple)) or len(active_catalog)>1000 or any(not isinstance(c,str) or not CODE.fullmatch(c) for c in active_catalog):
@@ -113,9 +113,11 @@ class RuleEngine(Classifier):
         # No unir resultados de distintos bytes/versiones sin revisión.
         if len({p.original_hash for p in document_pages})!=1:return answer(reason='ORIGEN_OBSOLETO')
         ordered=sorted(document_pages,key=lambda p:p.page)
+        if physical_total is not None and (type(physical_total) is not int or physical_total<1 or [p.page for p in ordered]!=[1]):raise ValueError('Alcance físico inválido.')
+        total=physical_total if physical_total is not None else len(ordered)
         pages=[normalize(p.text) for p in ordered]
         if not any(p.tokens for p in pages):return answer(reason='SIN_TEXTO')
-        found={}; priorities={}; per_page={}; unknown=False; unavailable=False
+        found={}; priorities={}; per_page={}; unknown=False; unavailable=False; out_of_scope=False
         for r in rule_set:
             if monotonic()>=deadline:return answer(reason='LIMITE_TIEMPO')
             if r['status']=='retired':continue
@@ -123,11 +125,14 @@ class RuleEngine(Classifier):
             allowed=(simulation and source['type']=='synthetic_test') or (r['status']=='published' and source['validation_status']=='validated' and source['type']!='synthetic_test')
             if not allowed:unavailable=True;continue
             groups=r['conditions']
-            if any(matches(p,i,len(pages),c,r['rule_id'],deadline) for c in groups['none'] for i,p in enumerate(pages)):continue
+            # NONE veta en cualquier página: no afirmar ausencia en páginas sin leer.
+            if physical_total is not None and total>1 and (any(c['scope']=='last_page' for g in groups.values() for c in g) or any(c['scope']!='first_page' for c in groups['none'])):
+                out_of_scope=True;continue
+            if any(matches(p,i,total,c,r['rule_id'],deadline) for c in groups['none'] for i,p in enumerate(pages)):continue
             for i,p in enumerate(pages):
                 if monotonic()>=deadline:return answer(reason='LIMITE_TIEMPO')
-                all_hits=[matches(p,i,len(pages),c,r['rule_id'],deadline) for c in groups['all']]
-                any_hits=[matches(p,i,len(pages),c,r['rule_id'],deadline) for c in groups['any']]
+                all_hits=[matches(p,i,total,c,r['rule_id'],deadline) for c in groups['all']]
+                any_hits=[matches(p,i,total,c,r['rule_id'],deadline) for c in groups['any']]
                 if not all(all_hits) or (any_hits and not any(any_hits)):continue
                 hits=[v[0] for v in all_hits+any_hits if v]
                 # Una coincidencia secundaria aislada no basta aunque otra frase esté en ANY.
@@ -146,5 +151,5 @@ class RuleEngine(Classifier):
         if unknown:reason='CODIGO_NO_VIGENTE'
         elif len(ranked)>1:
             reason='CONFLICTO_MULTIPAGINA' if len(per_page)>1 else ('EMPATE' if found[ranked[0]]['score']==found[ranked[1]]['score'] else 'CONFLICTO')
-        elif not ranked:reason='ORIGEN_NO_VALIDADO' if unavailable else 'EVIDENCIA_INSUFICIENTE'
+        elif not ranked:reason='ORIGEN_NO_VALIDADO' if unavailable else ('REGLAS_FUERA_DE_ALCANCE' if out_of_scope else 'EVIDENCIA_INSUFICIENTE')
         return answer(choices,reason)

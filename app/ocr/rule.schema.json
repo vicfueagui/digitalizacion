@@ -235,5 +235,5 @@
       "maxLength": 100
     }
   },
-  "$comment": "Además aplicar app.ocr.rules.validate: frase diferencial, límites de tokens y total serializado, huella obligatoria en Access. Publicación denegada por KnowledgeRepository en este incremento."
+  "$comment": "Validar además con app.ocr.rules.validate y app.ocr.governance.validate_bundle: frase diferencial, límites, catálogo, procedencia y casos vinculados. KnowledgeRepository conserva importaciones históricas sin publicar; Governance prueba, aprueba y publica conjuntos completos. La estación lee ocr_rulesets publicado con catálogo vigente. SUGGEST_ONLY exige confirmación humana."
 }

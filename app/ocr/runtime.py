@@ -14,13 +14,14 @@ import time
 from contextlib import contextmanager
 from .contracts import OCREngine, OCRPage
 from .rules import canonical_hash
+from .policy import SCOPE,PREPROCESSING,OSD_MIN_CONFIDENCE
 
 MAX_FILE = 128 * 1024 * 1024
 MAX_PAGES = 80
 MAX_PIXELS = 20_000_000
 MAX_TEMP = 100 * 1024 * 1024
 MAX_RESULT = 2 * 1024 * 1024
-TRANSFORM = 'gray-fit2500-v1'
+TRANSFORM = PREPROCESSING
 TEMP_NAMES = {'request.json','page.png','recognized.txt','recognized.tsv','result.json'}
 
 
@@ -118,10 +119,14 @@ def configuration(runtime, psm=3):
     for name, expected in files.items():
         if not isinstance(name, str) or '\\' in name or ':' in name or name.startswith('/'):
             raise OCRFailure('MOTOR_NO_VALIDADO')
+        # OSD es opcional: su ausencia cambia la identidad, sin deshabilitar spa.
+        if name=='tessdata/osd.traineddata' and not (root/name).exists():continue
         if digest(plain(root / name, root)) != expected: raise OCRFailure('MOTOR_ALTERADO')
     return dict(runtime=str(root), engine='tesseract', engine_version=manifest['version'],
                 runtime_hash=canonical_hash(files), language='spa', oem=1, psm=psm,
-                transform=TRANSFORM, model_hash=files['tessdata/spa.traineddata'])
+                transform=TRANSFORM, scope=SCOPE, osd_min_confidence=OSD_MIN_CONFIDENCE,
+                osd_model_hash=files.get('tessdata/osd.traineddata') if (root/'tessdata/osd.traineddata').is_file() else None,
+                model_hash=files['tessdata/spa.traineddata'])
 
 
 def page_key(original_hash, version, page, config):
@@ -132,14 +137,16 @@ def page_key(original_hash, version, page, config):
 class TesseractEngine(OCREngine):
     def __init__(self, config, temporary_root, source_root):
         self.config = dict(config)
+        self.diagnostics = None  # Solo runtime; no contiene texto ni rutas de documentos.
         self.temporary_root = plain(temporary_root, directory=True)
         self.source_root = plain(source_root, directory=True)
 
     def recognize(self, page, configuration=None):
-        return self.read(page['path'], page['hash'], page['page'], **(configuration or {}))
+        return self.read(page['path'], page['hash'], page['page'], total_pages=page.get('total_pages'), **(configuration or {}))
 
-    def read(self, source, expected_hash, page, cancel=lambda:False, timeout=45):
-        if type(page) is not int or not 1 <= page <= MAX_PAGES: raise OCRFailure('PAGINA_NO_PERMITIDA')
+    def read(self, source, expected_hash, page, cancel=lambda:False, timeout=45, total_pages=None):
+        if type(page) is not int or page!=1: raise OCRFailure('SOLO_PRIMERA_PAGINA')
+        if total_pages is not None and (type(total_pages) is not int or not 1<=total_pages<=MAX_PAGES):raise OCRFailure('LIMITE_PAGINAS')
         if not 0 < timeout <= 60: raise OCRFailure('TIEMPO_NO_PERMITIDO')
         source = plain(source, self.source_root)
         if source.suffix.lower() not in ('.tif', '.tiff'): raise OCRFailure('FORMATO_NO_PERMITIDO')
@@ -151,7 +158,7 @@ class TesseractEngine(OCREngine):
         # Solo descendientes nuevos propios de temporary_root se retiran al salir.
         with temporary_task(self.temporary_root) as folder:
             task = Path(folder)
-            request = dict(source=str(source), hash=expected_hash, page=page, config=self.config)
+            request = dict(source=str(source), hash=expected_hash, page=1, total_pages=total_pages, config=self.config)
             (task / 'request.json').write_text(json.dumps(request), encoding='utf8')
             helper = Path(__file__).with_name('page_process.py')
             env = dict(os.environ, OMP_THREAD_LIMIT='1', OPENBLAS_NUM_THREADS='1',
@@ -172,6 +179,8 @@ class TesseractEngine(OCREngine):
                 if process.returncode or not result_path.is_file(): raise OCRFailure('ERROR_OCR')
                 if result_path.stat().st_size > MAX_RESULT: raise OCRFailure('RESULTADO_DEMASIADO_GRANDE')
                 result = json.loads(result_path.read_text(encoding='utf8'))
+                self.diagnostics = dict(python=result.get('python'),status=result.get('status'),
+                                        elapsed_ms=int((time.monotonic()-started)*1000))
                 if result.get('status') != 'OK': raise OCRFailure(result.get('status', 'ERROR_OCR'))
                 if stamp(source) != before or digest(source) != expected_hash: raise OCRFailure('ORIGEN_OBSOLETO')
                 text = result['text']
@@ -180,7 +189,8 @@ class TesseractEngine(OCREngine):
                     raise OCRFailure('RESULTADO_DEMASIADO_GRANDE')
                 return OCRPage(expected_hash, page, text, 'tesseract', self.config['engine_version'],
                                words=tuple(words), elapsed_ms=int((time.monotonic()-started)*1000),
-                               configuration={k:v for k,v in self.config.items() if k!='runtime'})
+                               configuration=dict({k:v for k,v in self.config.items() if k!='runtime'},
+                                                  physical_total=total_pages,orientation=result.get('orientation',dict(status='unconfirmed',rotation_cw=0))))
             finally:
                 if process.poll() is None: process.kill()
                 process.wait(timeout=10)

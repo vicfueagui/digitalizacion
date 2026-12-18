@@ -1,6 +1,7 @@
 import json,sqlite3,unittest
 from types import SimpleNamespace
 from app.ocr.contracts import OCRPage
+from app.ocr.policy import SCOPE,PREPROCESSING
 from app.ocr.memory import Memory,initialize,features,atomic_store,catalog_snapshot
 from app.ocr.rules import canonical_hash
 
@@ -12,7 +13,7 @@ class MemoryTests(unittest.TestCase):
         self.row=dict(id=1,version_id='v1',hash_actual='b'*64,codigo='FP-01',activo=1)
     def tearDown(self):self.db.close()
     def pages(self,text='TITULO PROFESIONAL\nNombre: Persona Ficticia\nFecha: 2026-11-10'):
-        return [OCRPage('b'*64,1,text,'fake','1')]
+        return [OCRPage('b'*64,1,text,'fake','1',configuration=dict(scope=SCOPE,transform=PREPROCESSING))]
     def learn(self,code='FP-01',text='TITULO PROFESIONAL',file_id=1,ticket='one'):
         row=dict(self.row,id=file_id,codigo=code)
         with self.db:
